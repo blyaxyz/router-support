@@ -26,6 +26,14 @@
 | `ROUTER_SUPPORT_HEARTBEAT_TIMEOUT` | Порог offline | `90` |
 | `ROUTER_SUPPORT_PANEL_ALLOWED_NETWORK` | Разрешённая внешняя IPv4-сеть панели | `0.0.0.0/0` |
 | `ROUTER_SUPPORT_IP_LOOKUP_URL` | HTTPS-шаблон определения страны/города/ISP; пустое значение отключает запросы | `https://ipwho.is/{ip}` |
+| `ROUTER_SUPPORT_MIGRATION_SERVER_URL` | Новый HTTPS URL во время переноса | пусто |
+| `ROUTER_SUPPORT_MIGRATION_SSH_HOST` | Новый публичный SSH host | пусто |
+| `ROUTER_SUPPORT_MIGRATION_SSH_PORT` | Новый публичный SSH port | `0` |
+| `ROUTER_SUPPORT_MIGRATION_SSH_HOST_KEY` | Проверенный host key нового VPS | пусто |
+
+Migration-переменные задаются вместе через `start-migration.sh`. Скрипт сначала
+проверяет `/healthz` нового сервера и получает его SSH host key. Неполная migration-
+конфигурация намеренно блокирует запуск backend.
 
 ## Ограничение панели по IP
 

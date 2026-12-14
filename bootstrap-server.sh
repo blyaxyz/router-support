@@ -61,8 +61,10 @@ fi
 echo >&2
 echo "Existing Router Support installation detected." >&2
 echo "  1) Update (recommended)" >&2
-echo "  2) Remove" >&2
-echo "  3) Cancel" >&2
+echo "  2) Export migration archive" >&2
+echo "  3) Import migration archive" >&2
+echo "  4) Remove" >&2
+echo "  5) Cancel" >&2
 printf 'Choose an action [1]: ' >&2
 action="${ROUTER_SUPPORT_ACTION:-}"
 if [ -z "$action" ]; then
@@ -79,10 +81,26 @@ case "$action" in
         "$BOOTSTRAP_DIR/source/deploy/update-server.sh"
         echo "Bootstrap update complete"
         ;;
-    2|remove|uninstall)
+    2|export|export-migration)
+        "$BOOTSTRAP_DIR/source/deploy/export-migration.sh"
+        ;;
+    3|import|import-migration)
+        archive="${ROUTER_SUPPORT_MIGRATION_ARCHIVE:-}"
+        if [ -z "$archive" ]; then
+            printf 'Migration archive path: ' >&2
+            if [ -r /dev/tty ]; then
+                IFS= read -r archive </dev/tty
+            else
+                IFS= read -r archive
+            fi
+        fi
+        [ -n "$archive" ] || { echo "Archive path is required" >&2; exit 2; }
+        "$BOOTSTRAP_DIR/source/deploy/import-migration.sh" "$archive"
+        ;;
+    4|remove|uninstall)
         "$BOOTSTRAP_DIR/source/deploy/uninstall-server.sh"
         ;;
-    3|cancel|quit)
+    5|cancel|quit)
         echo "No changes were made."
         ;;
     *)

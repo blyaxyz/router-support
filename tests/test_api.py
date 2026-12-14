@@ -107,6 +107,7 @@ def test_registration_heartbeat_and_listing(tmp_path: Path):
         )
         assert heartbeat.status_code == 200
         assert heartbeat.json()["support_public_key"].startswith("ssh-ed25519 ")
+        assert heartbeat.json()["server_url"] == "https://support.example.test"
         assert heartbeat.json()["ssh_host"] == "support.example.com"
         assert heartbeat.json()["ssh_server_port"] == 2222
         assert heartbeat.json()["tunnel_connected"] is False
@@ -137,6 +138,34 @@ def test_registration_heartbeat_and_listing(tmp_path: Path):
     keys = (tmp_path / "authorized_keys").read_text()
     assert 'permitlisten="127.0.0.1:22001"' in keys
     assert PUBLIC_KEY in keys
+
+
+def test_heartbeat_announces_migration_endpoint(tmp_path: Path):
+    (tmp_path / "support_key.pub").write_text("ssh-ed25519 " + "C" * 48)
+    app_settings = replace(
+        settings(tmp_path),
+        migration_server_url="https://new-support.example.net",
+        migration_ssh_host="203.0.113.20",
+        migration_ssh_port=2244,
+        migration_ssh_host_key="ssh-ed25519 " + "E" * 48,
+    )
+    with TestClient(create_app(app_settings), client=("127.0.0.1", 50000)) as client:
+        registration = client.post(
+            "/api/routers/register",
+            headers={"Authorization": "Bearer bootstrap-test-token"},
+            json={"uuid": UUID, "hostname": "router-1", "public_key": PUBLIC_KEY},
+        ).json()
+        heartbeat = client.post(
+            "/api/routers/heartbeat",
+            headers={"Authorization": f"Bearer {registration['device_token']}"},
+            json={"uuid": UUID},
+        )
+
+    assert heartbeat.status_code == 200
+    assert heartbeat.json()["server_url"] == "https://new-support.example.net"
+    assert heartbeat.json()["ssh_host"] == "203.0.113.20"
+    assert heartbeat.json()["ssh_server_port"] == 2244
+    assert heartbeat.json()["ssh_host_key"].startswith("ssh-ed25519 ")
 
 
 def test_notes_and_delete_router_connection(tmp_path: Path):

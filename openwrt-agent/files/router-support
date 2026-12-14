@@ -127,7 +127,7 @@ device_payload() {
     ram_value="$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' /proc/meminfo)"
     public_key="$(dropbearkey -y -f "$KEY_FILE" 2>/dev/null | awk '/^ssh-(ed25519|rsa) / { print; exit }')"
     mac_value="$(device_mac_address)"
-    printf '{"uuid":"%s","hostname":"%s","model":"%s","firmware":"%s","ram_mb":%s,"mac_address":"%s","public_key":"%s"}' \
+    printf '{"uuid":"%s","hostname":"%s","model":"%s","firmware":"%s","ram_mb":%s,"mac_address":"%s","public_key":"%s","agent_protocol":2}' \
         "$(json_escape "$DEVICE_UUID")" \
         "$(json_escape "$hostname_value")" \
         "$(json_escape "$model_value")" \
@@ -180,6 +180,16 @@ forget_bootstrap_token() {
     chmod 600 "$temporary"
     mv "$temporary" "$CONFIG_FILE"
     BOOTSTRAP_TOKEN=""
+}
+
+update_server_url() {
+    new_server_url="$1"
+    temporary="$CONFIG_FILE.tmp.$$"
+    grep -v '^SERVER_URL=' "$CONFIG_FILE" >"$temporary" || true
+    printf "SERVER_URL='%s'\n" "$new_server_url" >>"$temporary"
+    chmod 600 "$temporary"
+    mv "$temporary" "$CONFIG_FILE"
+    SERVER_URL="$new_server_url"
 }
 
 install_server_host_key() {
@@ -256,7 +266,7 @@ heartbeat() {
         fi
     done
     mac_value="$(device_mac_address)"
-    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\"}"
+    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"agent_protocol\":2}"
     if ! http_post_json heartbeat "$SERVER_URL/api/routers/heartbeat" \
         "$DEVICE_TOKEN" "$body" '.support_public_key'; then
         return 1
@@ -269,7 +279,19 @@ heartbeat() {
     response_ssh_host="$(json_get "$response" '.ssh_host')"
     response_ssh_port="$(json_get "$response" '.ssh_server_port')"
     response_host_key="$(json_get "$response" '.ssh_host_key')"
+    response_server_url="$(json_get "$response" '.server_url' || true)"
     TUNNEL_CONNECTED="$(json_get "$response" '.tunnel_connected' || true)"
+    server_url_changed=0
+    if [ -n "$response_server_url" ]; then
+        case "$response_server_url" in
+            https://*) ;;
+            *) log "unsafe server URL in heartbeat"; return 1 ;;
+        esac
+        case "$response_server_url" in
+            *[!A-Za-z0-9:/._~=-]*) log "unsupported character in server URL"; return 1 ;;
+        esac
+        [ "$SERVER_URL" = "${response_server_url%/}" ] || server_url_changed=1
+    fi
     if [ -n "$response_ssh_host" ] && [ -n "$response_ssh_port" ]; then
         case "$response_ssh_host" in
             *[!A-Za-z0-9._:@-]*) log "unsafe SSH host in heartbeat"; return 1 ;;
@@ -287,6 +309,10 @@ heartbeat() {
             write_state
             log "server SSH endpoint changed; local state updated"
         fi
+    fi
+    if [ "$server_url_changed" -eq 1 ]; then
+        update_server_url "${response_server_url%/}"
+        log "server HTTPS endpoint changed; local configuration updated"
     fi
     case "$support_key" in
         ssh-ed25519\ *|ssh-rsa\ *) install_support_key "$support_key" ;;

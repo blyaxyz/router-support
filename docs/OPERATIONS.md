@@ -48,6 +48,52 @@ sudo /opt/router-support/deploy/backup-server.sh
 Архив создаётся в `/var/backups/router-support` с правами `0600`. Он содержит секреты,
 SQLite и SSH-ключи, поэтому храните его зашифрованным и отдельно от VPS.
 
+## Безостановочный перенос на другой VPS
+
+1. На исходном VPS обновите сервер и доступные агенты:
+
+   ```sh
+   sudo /opt/router-support/deploy/update-router-agents.sh
+   sudo /opt/router-support/deploy/export-migration.sh
+   ```
+
+   Сервер фиксирует подтверждённый агентом migration-протокол. Переключение не
+   включится, пока в базе есть старые агенты. Дождитесь их появления online и повторите
+   обновление. `--allow-legacy` существует для аварийного переноса, но требует
+   сохранить старый API до ручного обновления таких устройств.
+
+2. Установите проект на новый VPS, перенесите архив через `scp`/SFTP и импортируйте:
+
+   ```sh
+   sudo /opt/router-support/deploy/import-migration.sh /secure/path/archive.tar.gz
+   ```
+
+   Импорт проверяет пути и SHA-256, создаёт rollback-копию, переносит базу, device
+   secrets, `authorized_keys` и support key. Домен, публичный SSH endpoint, Apache,
+   Telemt и TLS остаются настройками нового VPS.
+
+3. Проверьте с внешней сети `/healthz`, сертификат, firewall и SSH нового VPS. Затем
+   на старом сервере включите управляемое переключение:
+
+   ```sh
+   sudo /opt/router-support/deploy/start-migration.sh \
+     --server-url https://new-support.example.com \
+     --ssh-host 203.0.113.20 --ssh-port 2222
+   ```
+
+4. На новом VPS запускайте `migration-status.sh`. `MOVED` означает, что клиент уже
+   использует новый API. После перехода доступных устройств выполните на старом VPS
+   `finalize-migration.sh`: старые tunnel-логины блокируются, существующие соединения
+   закрываются и агенты переподключаются к новому VPS.
+
+5. Не выключайте старый HTTPS endpoint сразу. Оставьте его на срок, превышающий
+   возможный период простоя роутеров. Включившийся позже роутер отправит heartbeat
+   старому API, получит новый URL/SSH endpoint и перейдёт самостоятельно.
+
+До финализации перенос отменяется `cancel-migration.sh`. После финализации команда
+также восстановит старый `authorized_keys`, но уже переключившиеся клиенты назад
+автоматически не переводятся.
+
 ## Удаление агента с роутера
 
 Безопасное удаление сохраняет UUID, device-token и индивидуальный ключ для возможной

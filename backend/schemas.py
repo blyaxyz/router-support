@@ -25,6 +25,7 @@ class RegisterRequest(BaseModel):
     ram_mb: int | None = Field(default=None, ge=1, le=65536)
     mac_address: str = ""
     public_key: str = Field(min_length=40, max_length=16384)
+    agent_protocol: int = Field(default=0, ge=0, le=1000)
 
     @field_validator("public_key")
     @classmethod
@@ -61,6 +62,7 @@ class HeartbeatRequest(BaseModel):
     ram_mb: int | None = Field(default=None, ge=1, le=65536)
     mac_address: str | None = None
     ssh_host_key: str | None = Field(default=None, min_length=40, max_length=16384)
+    agent_protocol: int | None = Field(default=None, ge=0, le=1000)
 
     @field_validator("mac_address")
     @classmethod
@@ -72,6 +74,7 @@ class HeartbeatResponse(BaseModel):
     accepted: Literal[True] = True
     server_time: datetime
     support_public_key: str
+    server_url: str
     ssh_host: str
     ssh_host_key: str
     ssh_server_port: int

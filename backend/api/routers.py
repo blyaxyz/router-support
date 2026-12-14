@@ -110,12 +110,13 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
             connection.execute(
                 """UPDATE routers SET uuid = ?, name = ?, model = ?, firmware = ?,
                    ram_mb = ?, mac_address = ?, public_key = ?, token_digest = ?,
-                   last_seen = ? WHERE id = ?""",
+                   agent_protocol = ?, last_seen = ? WHERE id = ?""",
                 (
                     str(payload.uuid), payload.hostname, payload.model,
                     payload.firmware, payload.ram_mb, payload.mac_address,
                     payload.public_key,
-                    token_digest(device_token, settings.device_token_pepper), now,
+                    token_digest(device_token, settings.device_token_pepper),
+                    payload.agent_protocol, now,
                     existing["id"],
                 ),
             )
@@ -139,14 +140,14 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
             cursor = connection.execute(
                 """INSERT INTO routers
                    (uuid, name, model, firmware, ram_mb, mac_address, ssh_port, public_key,
-                    token_digest, created_at, last_seen)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    token_digest, agent_protocol, created_at, last_seen)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     str(payload.uuid), payload.hostname, payload.model,
                     payload.firmware, payload.ram_mb, payload.mac_address, reverse_port,
                     payload.public_key,
                     token_digest(device_token, settings.device_token_pepper),
-                    now, now,
+                    payload.agent_protocol, now, now,
                 ),
             )
             for name, local_port in (("web", 80), ("v2raya", 2017), ("nfqws2", 8090)):
@@ -216,7 +217,8 @@ def heartbeat(
                 updates["ip_lookup_at"] = now.isoformat()
                 lookup_ip = public_ip
         for field in (
-            "hostname", "model", "firmware", "ram_mb", "mac_address", "ssh_host_key"
+            "hostname", "model", "firmware", "ram_mb", "mac_address", "ssh_host_key",
+            "agent_protocol",
         ):
             value = getattr(payload, field)
             if value is not None:
@@ -247,12 +249,25 @@ def heartbeat(
             settings.ip_lookup_url,
         )
     support_public_key = settings.support_public_key.read_text(encoding="utf-8").strip()
+    migration_enabled = bool(settings.migration_server_url)
     return HeartbeatResponse(
         server_time=now,
         support_public_key=support_public_key,
-        ssh_host=settings.ssh_host,
-        ssh_host_key=settings.ssh_host_key,
-        ssh_server_port=settings.ssh_port,
+        server_url=(
+            settings.migration_server_url
+            if migration_enabled
+            else f"https://{settings.public_base_domain}"
+        ),
+        ssh_host=(
+            settings.migration_ssh_host if migration_enabled else settings.ssh_host
+        ),
+        ssh_host_key=(
+            settings.migration_ssh_host_key
+            if migration_enabled else settings.ssh_host_key
+        ),
+        ssh_server_port=(
+            settings.migration_ssh_port if migration_enabled else settings.ssh_port
+        ),
         tunnel_connected=request.app.state.session_manager.tunnel_is_listening(
             row["ssh_port"]
         ),

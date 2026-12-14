@@ -66,6 +66,10 @@ class Settings:
     heartbeat_timeout_seconds: int
     panel_allowed_networks: tuple[IPv4Network, ...]
     ip_lookup_url: str = "https://ipwho.is/{ip}"
+    migration_server_url: str = ""
+    migration_ssh_host: str = ""
+    migration_ssh_host_key: str = ""
+    migration_ssh_port: int = 0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -73,6 +77,25 @@ class Settings:
         end = int(os.getenv("ROUTER_SUPPORT_PORT_END", "22999"))
         if not 1024 <= start <= end <= 65535:
             raise RuntimeError("invalid reverse SSH port range")
+        migration_server_url = os.getenv(
+            "ROUTER_SUPPORT_MIGRATION_SERVER_URL", ""
+        ).strip()
+        migration_ssh_host = os.getenv(
+            "ROUTER_SUPPORT_MIGRATION_SSH_HOST", ""
+        ).strip()
+        migration_ssh_host_key = os.getenv(
+            "ROUTER_SUPPORT_MIGRATION_SSH_HOST_KEY", ""
+        ).strip()
+        migration_ssh_port = int(
+            os.getenv("ROUTER_SUPPORT_MIGRATION_SSH_PORT", "0")
+        )
+        if migration_server_url:
+            if not migration_server_url.startswith("https://"):
+                raise RuntimeError("migration server URL must use HTTPS")
+            if not migration_ssh_host or not migration_ssh_host_key:
+                raise RuntimeError("migration SSH endpoint is incomplete")
+            if not 1 <= migration_ssh_port <= 65535:
+                raise RuntimeError("invalid migration SSH port")
         return cls(
             database_path=Path(os.getenv("ROUTER_SUPPORT_DB", "data/router-support.db")),
             bootstrap_token=_required("ROUTER_SUPPORT_BOOTSTRAP_TOKEN"),
@@ -102,5 +125,9 @@ class Settings:
             ),
             panel_allowed_networks=_panel_networks(),
             ip_lookup_url=_ip_lookup_url(),
+            migration_server_url=migration_server_url,
+            migration_ssh_host=migration_ssh_host,
+            migration_ssh_host_key=migration_ssh_host_key,
+            migration_ssh_port=migration_ssh_port,
         )
 

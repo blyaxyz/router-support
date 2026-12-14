@@ -162,8 +162,10 @@ curl -fsSL https://raw.githubusercontent.com/blyaxyz/router-support/refs/heads/m
 
 ```text
 1) Update
-2) Remove
-3) Cancel
+2) Export migration archive
+3) Import migration archive
+4) Remove
+5) Cancel
 ```
 
 Обновление сохраняет базу, ключи, токены и системные настройки. Перед удалением нужно
@@ -180,7 +182,33 @@ sudo ./deploy/backup-server.sh
 sudo ./deploy/uninstall-server.sh
 ```
 
-## 5. Как устроен доступ
+## 5. Перенос на другой сервер
+
+Перенос сохраняет UUID, заметки, reverse-порты, device-токены и ключи. На старом VPS
+сначала обновите доступные агенты и создайте согласованный архив без остановки API:
+
+```sh
+sudo /opt/router-support/deploy/update-router-agents.sh
+sudo /opt/router-support/deploy/export-migration.sh
+```
+
+Установите проект на новом VPS, безопасно передайте архив и выберите при повторном
+запуске bootstrap пункт `Import migration archive`. После проверки HTTPS и SSH
+включите переключение на старом VPS:
+
+```sh
+sudo /opt/router-support/deploy/start-migration.sh \
+  --server-url https://NEW_PANEL \
+  --ssh-host NEW_SSH_HOST --ssh-port NEW_SSH_PORT
+```
+
+Роутеры сохранят новый API и SSH endpoint при очередном heartbeat. Прогресс на новом
+VPS показывает `migration-status.sh`. После перехода доступных устройств выполните на
+старом VPS `finalize-migration.sh`, но оставьте старый HTTPS API на запасной период для
+роутеров, которые были выключены. До финализации перенос отменяет
+`cancel-migration.sh`.
+
+## 6. Как устроен доступ
 
 В проекте используются три серверных секрета:
 
@@ -204,7 +232,7 @@ OpenWrt -- исходящий SSH --> VPS
 На стороне OpenWrt не требуется открывать входящие порты. Все сервисные ссылки проходят
 через HTTPS reverse proxy и ограничены временем активной support-сессии.
 
-## 6. Разработка и проверки
+## 7. Разработка и проверки
 
 Для локальной разработки нужен Python 3.11 или новее:
 
