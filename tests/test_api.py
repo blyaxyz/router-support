@@ -237,7 +237,7 @@ def test_active_session_can_be_stopped_from_another_admin_client(tmp_path: Path)
             cursor = connection.execute(
                 """INSERT INTO support_sessions
                    (router_id, started_at, expires_at, status, token_digest,
-                    luci_port, v2raya_port, app_port)
+                    web_port, v2raya_port, nfqws2_port)
                    VALUES (?, ?, ?, 'active', ?, ?, ?, ?)""",
                 (
                     router_id,

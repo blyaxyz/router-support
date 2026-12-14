@@ -150,12 +150,47 @@ case "$BOOTSTRAP_TOKEN" in
         ;;
 esac
 
-for command_name in dropbearkey jsonfilter uclient-fetch; do
+for command_name in dropbearkey jsonfilter; do
     command -v "$command_name" >/dev/null 2>&1 || {
         echo "missing required command: $command_name" >&2
         exit 1
     }
 done
+
+http_client_supports_post() {
+    client_name="$1"
+    client_help="$($client_name --help 2>&1 || true)"
+    printf '%s' "$client_help" | grep -q -- '--header' &&
+        printf '%s' "$client_help" | grep -q -- '--post-data'
+}
+
+ensure_http_post_client() {
+    command -v curl >/dev/null 2>&1 && return 0
+    if command -v uclient-fetch >/dev/null 2>&1 &&
+       http_client_supports_post uclient-fetch; then
+        return 0
+    fi
+    if command -v wget >/dev/null 2>&1 && http_client_supports_post wget; then
+        return 0
+    fi
+
+    echo "[http] Legacy HTTP client detected; installing curl for authenticated requests..." >&2
+    if command -v apk >/dev/null 2>&1; then
+        apk add curl >/dev/null
+    elif command -v opkg >/dev/null 2>&1; then
+        opkg update >/dev/null
+        opkg install curl >/dev/null
+    else
+        echo "No HTTP client with POST/header support and no apk/opkg package manager found." >&2
+        exit 1
+    fi
+    command -v curl >/dev/null 2>&1 || {
+        echo "curl installation did not provide an executable HTTP client" >&2
+        exit 1
+    }
+}
+
+ensure_http_post_client
 
 ensure_reasonable_clock
 echo "[1/6] Prerequisites checked." >&2

@@ -54,9 +54,9 @@ CREATE TABLE IF NOT EXISTS support_sessions (
     status TEXT NOT NULL,
     token_digest TEXT NOT NULL,
     process_pid INTEGER,
-    luci_port INTEGER NOT NULL,
+    web_port INTEGER NOT NULL,
     v2raya_port INTEGER NOT NULL,
-    app_port INTEGER NOT NULL
+    nfqws2_port INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_support_sessions_router_status
@@ -110,6 +110,46 @@ class Database:
                     connection.execute(
                         f"ALTER TABLE routers ADD COLUMN {column} {definition}"
                     )
+            session_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(support_sessions)"
+                ).fetchall()
+            }
+            if "luci_port" in session_columns and "web_port" not in session_columns:
+                connection.execute(
+                    "ALTER TABLE support_sessions RENAME COLUMN luci_port TO web_port"
+                )
+            if "app_port" in session_columns and "nfqws2_port" not in session_columns:
+                connection.execute(
+                    "ALTER TABLE support_sessions RENAME COLUMN app_port TO nfqws2_port"
+                )
+
+            # Service names describe ports, not a particular package. Existing
+            # routers are probed at support-session start and these flags are
+            # refreshed before links are returned.
+            connection.execute(
+                "UPDATE OR IGNORE services SET name = 'web', local_port = 80 "
+                "WHERE name = 'luci'"
+            )
+            connection.execute("DELETE FROM services WHERE name = 'luci'")
+            connection.execute("DELETE FROM services WHERE name = 'app'")
+            connection.execute(
+                "UPDATE services SET local_port = 80, enabled = 0 WHERE name = 'web'"
+            )
+            connection.execute(
+                "UPDATE services SET local_port = 2017, enabled = 0 WHERE name = 'v2raya'"
+            )
+            connection.execute(
+                "UPDATE services SET local_port = 8090, enabled = 0 WHERE name = 'nfqws2'"
+            )
+            for name, port in (("web", 80), ("v2raya", 2017), ("nfqws2", 8090)):
+                connection.execute(
+                    """INSERT OR IGNORE INTO services
+                       (router_id, name, local_port, enabled)
+                       SELECT id, ?, ?, 0 FROM routers""",
+                    (name, port),
+                )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

@@ -59,11 +59,13 @@ APT-пакеты намеренно не удаляются при rollback: а�
 ### OpenWrt
 
 - Dropbear `dbclient` и `dropbearkey`;
-- `procd`, `jsonfilter`, `curl` либо `uclient-fetch`;
+- `procd`, `jsonfilter`, Dropbear и любой клиент для первоначального HTTPS GET;
 - исходящий HTTPS к панели и SSH к VPS;
 - доступно около 30 КБ постоянного места.
 
-Агент не устанавливает Python, Node.js, Docker или базу данных.
+Старый `uclient-fetch`, который не умеет POST и пользовательские заголовки,
+поддерживается установщиком: при необходимости через `apk` или `opkg` автоматически
+добавляется `curl`. Агент не устанавливает Python, Node.js, Docker или базу данных.
 
 ## DNS
 
@@ -74,8 +76,9 @@ support.example.com    A  203.0.113.10
 *.support.example.com  A  203.0.113.10
 ```
 
-Отдельные имена LuCI/V2RayA имеют вид `luci-r1.support.example.com` и
-`v2raya-r1.support.example.com`. Для первых 30 роутеров скрипт выпускает SAN-сертификат.
+Отдельные имена Web/V2RayA/NFQWS2 имеют вид `web-r1.support.example.com`,
+`v2raya-r1.support.example.com` и `nfqws2-r1.support.example.com`. Для первых 30
+роутеров скрипт выпускает SAN-сертификат.
 Для большего парка нужен wildcard-сертификат через DNS challenge.
 
 ## Сборка release
@@ -116,9 +119,9 @@ IP-сертификат. Он использует профиль `shortlived`, 
 renewal каждые 12 часов отдельным systemd timer. Сертификат выпускается через Certbot
 5.4+ в режиме `webroot`; после обновления Apache автоматически перечитывает ключи.
 
-У IP нет поддоменов, поэтому сама панель доступна как `https://203.0.113.10`, а LuCI и
-V2RayA используют автоматически созданные имена вида
-`luci-r1.support.203-0-113-10.sslip.io`. Эти DNS SAN входят в тот же сертификат.
+У IP нет собственных поддоменов, поэтому сама панель доступна как
+`https://203.0.113.10`, а сервисы используют автоматически созданные имена вида
+`web-r1.support.203-0-113-10.sslip.io`. Эти DNS SAN входят в тот же сертификат.
 
 Проверка:
 

@@ -82,9 +82,9 @@ class SupportSessionResponse(BaseModel):
     id: int
     status: Literal["active", "stopped", "failed"]
     expires_at: datetime
-    luci_url: str
-    v2raya_url: str
-    app_url: str | None
+    web_url: str | None
+    v2raya_url: str | None
+    nfqws2_url: str | None
 
 
 class RouterResponse(BaseModel):

@@ -149,11 +149,11 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
                     now, now,
                 ),
             )
-            for name, local_port in (("luci", 80), ("v2raya", 2017), ("app", 2018)):
+            for name, local_port in (("web", 80), ("v2raya", 2017), ("nfqws2", 8090)):
                 connection.execute(
                     """INSERT INTO services (router_id, name, local_port, enabled)
                        VALUES (?, ?, ?, ?)""",
-                    (cursor.lastrowid, name, local_port, 0 if name == "app" else 1),
+                    (cursor.lastrowid, name, local_port, 0),
                 )
         sync_authorized_keys(settings.authorized_keys_file, _all_key_rows(connection))
 

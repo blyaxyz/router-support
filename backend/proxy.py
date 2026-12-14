@@ -35,7 +35,7 @@ class SupportProxyMiddleware:
         self.settings = settings
         domain = re.escape(settings.public_base_domain.lower())
         self.host_pattern = re.compile(
-            rf"^(luci|v2raya|app)-r(\d+)\.{domain}(?::\d+)?$"
+            rf"^(web|v2raya|nfqws2)-r(\d+)\.{domain}(?::\d+)?$"
         )
         self.client = httpx.AsyncClient(follow_redirects=False, timeout=30)
 

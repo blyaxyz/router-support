@@ -34,9 +34,9 @@ fi
 CERT_ARGS=(-d "$DOMAIN")
 for router_id in "${ROUTER_IDS[@]}"; do
     CERT_ARGS+=(
-        -d "luci-r${router_id}.${DOMAIN}"
+        -d "web-r${router_id}.${DOMAIN}"
         -d "v2raya-r${router_id}.${DOMAIN}"
-        -d "app-r${router_id}.${DOMAIN}"
+        -d "nfqws2-r${router_id}.${DOMAIN}"
     )
 done
 

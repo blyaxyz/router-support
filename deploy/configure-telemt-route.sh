@@ -53,9 +53,9 @@ if [ -f "$DB_FILE" ]; then
     )
     for router_id in "${ROUTER_IDS[@]}"; do
         DOMAINS+=(
-            "luci-r${router_id}.${DOMAIN}"
+            "web-r${router_id}.${DOMAIN}"
             "v2raya-r${router_id}.${DOMAIN}"
-            "app-r${router_id}.${DOMAIN}"
+            "nfqws2-r${router_id}.${DOMAIN}"
         )
     done
 fi

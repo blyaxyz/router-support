@@ -43,7 +43,14 @@ download() {
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --connect-timeout 8 --max-time 30 "$source_url" -o "$destination"
     elif command -v uclient-fetch >/dev/null 2>&1; then
-        uclient-fetch -q -T 30 -O "$destination" "$source_url"
+        uclient_help="$(uclient-fetch --help 2>&1 || true)"
+        if printf '%s' "$uclient_help" | grep -q -- '--timeout'; then
+            uclient-fetch -q --timeout=30 -O "$destination" "$source_url"
+        else
+            # Early uclient-fetch versions only implement GET and do not know
+            # the newer timeout option. GET is enough for the bootstrap files.
+            uclient-fetch -q -O "$destination" "$source_url"
+        fi
     elif command -v wget >/dev/null 2>&1; then
         wget -q -T 30 -O "$destination" "$source_url"
     else

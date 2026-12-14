@@ -20,6 +20,7 @@ from backend.security import token_digest
 
 # Reuse Uvicorn's configured logger so INFO diagnostics reach journald too.
 logger = logging.getLogger("uvicorn.error")
+SERVICE_PORTS = {"web": 80, "v2raya": 2017, "nfqws2": 8090}
 
 
 class SessionManager:
@@ -193,7 +194,7 @@ class SessionManager:
         router_id: int,
         expires_at: datetime,
         token: str,
-        app_enabled: bool,
+        available_services: set[str],
     ):
         domain = self.settings.public_base_domain
         base = f"https://{{service}}-r{router_id}.{domain}/_router_support/auth#{token}"
@@ -201,9 +202,15 @@ class SessionManager:
             id=session_id,
             status="active",
             expires_at=expires_at,
-            luci_url=base.format(service="luci"),
-            v2raya_url=base.format(service="v2raya"),
-            app_url=base.format(service="app") if app_enabled else None,
+            web_url=base.format(service="web") if "web" in available_services else None,
+            v2raya_url=(
+                base.format(service="v2raya")
+                if "v2raya" in available_services else None
+            ),
+            nfqws2_url=(
+                base.format(service="nfqws2")
+                if "nfqws2" in available_services else None
+            ),
         )
 
     def _ssh_base_command(self, ssh_port: int) -> list[str]:
@@ -216,6 +223,53 @@ class SessionManager:
             "-o", "ConnectTimeout=5",
             "-p", str(ssh_port),
         ]
+
+    def _probe_router_services(self, ssh_port: int) -> set[str]:
+        """Read listening TCP ports through SSH without requiring router tools."""
+        command = [
+            *self._ssh_base_command(ssh_port),
+            "-T",
+            "root@127.0.0.1",
+            "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null",
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise HTTPException(502, f"could not probe router web services: {error}") from error
+        if result.returncode != 0:
+            detail = self._ssh_failure_detail(result.stderr)
+            raise HTTPException(502, f"could not probe router web services: {detail}")
+
+        listening_ports: set[int] = set()
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) < 4 or fields[3] != "0A" or ":" not in fields[1]:
+                continue
+            try:
+                listening_ports.add(int(fields[1].rsplit(":", 1)[1], 16))
+            except ValueError:
+                continue
+        return {
+            name for name, port in SERVICE_PORTS.items() if port in listening_ports
+        }
+
+    @staticmethod
+    def _web_forward_responds(local_port: int) -> bool:
+        """Confirm that an SSH forward reaches an HTTP-speaking service."""
+        try:
+            with socket.create_connection(("127.0.0.1", local_port), timeout=1) as probe:
+                probe.settimeout(2)
+                probe.sendall(b"GET / HTTP/1.0\r\nHost: router\r\nConnection: close\r\n\r\n")
+                return bool(probe.recv(1))
+        except OSError:
+            return False
 
     def _router_for_access(self, router_uuid: str):
         with self.database.connect() as connection:
@@ -383,47 +437,62 @@ class SessionManager:
             ).fetchone()
             if active:
                 raise HTTPException(409, "router already has an active support session")
-            app_service = connection.execute(
-                """SELECT enabled FROM services
-                   WHERE router_id = ? AND name = 'app'""",
-                (router["id"],),
-            ).fetchone()
-            app_enabled = bool(app_service and app_service["enabled"])
-
             router_id = router["id"]
-            port_base = 31000 + router_id * 10
-            if port_base + 3 > 65535:
-                raise HTTPException(503, "support port pool exhausted")
-            luci_port, v2raya_port, app_port = port_base + 1, port_base + 2, port_base + 3
+
+        self._write_known_host(router["ssh_port"], router["router_ssh_host_key"])
+        available_services = self._probe_router_services(router["ssh_port"])
+        local_ports = {
+            "web": 31000 + router_id * 10 + 1,
+            "v2raya": 31000 + router_id * 10 + 2,
+            "nfqws2": 31000 + router_id * 10 + 3,
+        }
+        if max(local_ports.values()) > 65535:
+            raise HTTPException(503, "support port pool exhausted")
+
+        with self.database.connect() as connection:
+            active = connection.execute(
+                """SELECT id FROM support_sessions
+                   WHERE router_id = ? AND status = 'active'""",
+                (router_id,),
+            ).fetchone()
+            if active:
+                raise HTTPException(409, "router already has an active support session")
+            for name, remote_port in SERVICE_PORTS.items():
+                connection.execute(
+                    """INSERT INTO services (router_id, name, local_port, enabled)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(router_id, name) DO UPDATE SET
+                           local_port = excluded.local_port,
+                           enabled = excluded.enabled""",
+                    (router_id, name, remote_port, int(name in available_services)),
+                )
             token = secrets.token_urlsafe(32)
             expires_at = now + timedelta(seconds=self.settings.support_session_seconds)
             cursor = connection.execute(
                 """INSERT INTO support_sessions
                    (router_id, started_at, expires_at, status, token_digest,
-                    luci_port, v2raya_port, app_port)
+                    web_port, v2raya_port, nfqws2_port)
                    VALUES (?, ?, ?, 'active', ?, ?, ?, ?)""",
                 (
                     router_id,
                     now.isoformat(),
                     expires_at.isoformat(),
                     token_digest(token, self.settings.device_token_pepper),
-                    luci_port,
-                    v2raya_port,
-                    app_port,
+                    local_ports["web"],
+                    local_ports["v2raya"],
+                    local_ports["nfqws2"],
                 ),
             )
             session_id = cursor.lastrowid
 
         logger.info(
             "support start requested router_uuid=%s router_id=%s session_id=%s "
-            "reverse_port=%s luci_port=%s v2raya_port=%s app_enabled=%s",
+            "reverse_port=%s available_services=%s",
             router_uuid,
             router_id,
             session_id,
             router["ssh_port"],
-            luci_port,
-            v2raya_port,
-            app_enabled,
+            sorted(available_services),
         )
         record_event(
             self.database,
@@ -433,11 +502,6 @@ class SessionManager:
             router_uuid,
         )
 
-        try:
-            self._write_known_host(router["ssh_port"], router["router_ssh_host_key"])
-        except Exception:
-            self._mark_stopped(session_id, "failed")
-            raise
         command = [
             "ssh", "-N", "-T", "-i", str(self.settings.support_private_key),
             "-o", "IdentitiesOnly=yes",
@@ -448,12 +512,16 @@ class SessionManager:
             "-o", "ServerAliveInterval=20",
             "-o", "ServerAliveCountMax=3",
             "-p", str(router["ssh_port"]),
-            "-L", f"127.0.0.1:{luci_port}:127.0.0.1:80",
-            "-L", f"127.0.0.1:{v2raya_port}:127.0.0.1:2017",
             "root@127.0.0.1",
         ]
-        if app_enabled:
-            command[-1:-1] = ["-L", f"127.0.0.1:{app_port}:127.0.0.1:2018"]
+        forward_args: list[str] = []
+        for name in ("web", "v2raya", "nfqws2"):
+            if name in available_services:
+                forward_args.extend([
+                    "-L",
+                    f"127.0.0.1:{local_ports[name]}:127.0.0.1:{SERVICE_PORTS[name]}",
+                ])
+        command[-1:-1] = forward_args
         ssh_errors = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
         try:
             process = subprocess.Popen(
@@ -483,9 +551,21 @@ class SessionManager:
             ) from error
         deadline = time.monotonic() + 5
         ready = False
+        readiness_port = next(
+            (local_ports[name] for name in ("web", "v2raya", "nfqws2")
+             if name in available_services),
+            None,
+        )
+        started_waiting = time.monotonic()
         while time.monotonic() < deadline and process.poll() is None:
+            if readiness_port is None and time.monotonic() - started_waiting >= 0.75:
+                ready = True
+                break
             try:
-                with socket.create_connection(("127.0.0.1", luci_port), timeout=0.2):
+                if readiness_port is None:
+                    time.sleep(0.1)
+                    continue
+                with socket.create_connection(("127.0.0.1", readiness_port), timeout=0.2):
                     ready = True
                     break
             except OSError:
@@ -517,6 +597,20 @@ class SessionManager:
                 router_uuid,
             )
             raise HTTPException(502, detail)
+
+        # A LISTEN entry can be bound only to a LAN address while the support
+        # forward targets loopback. Verify the complete path and hide links
+        # that do not return any HTTP data instead of exposing dead buttons.
+        available_services = {
+            name for name in available_services
+            if self._web_forward_responds(local_ports[name])
+        }
+        with self.database.connect() as connection:
+            for name in SERVICE_PORTS:
+                connection.execute(
+                    "UPDATE services SET enabled = ? WHERE router_id = ? AND name = ?",
+                    (int(name in available_services), router_id, name),
+                )
         ssh_errors.close()
         self.processes[session_id] = process
         with self.database.connect() as connection:
@@ -525,20 +619,25 @@ class SessionManager:
                 (process.pid, session_id),
             )
         logger.info(
-            "support SSH established router_uuid=%s router_id=%s session_id=%s pid=%s",
+            "support SSH established router_uuid=%s router_id=%s session_id=%s "
+            "pid=%s verified_services=%s",
             router_uuid,
             router_id,
             session_id,
             process.pid,
+            sorted(available_services),
         )
         record_event(
             self.database,
             "info",
             "support_session",
-            f"support SSH established; session_id={session_id}, pid={process.pid}",
+            f"support SSH established; session_id={session_id}, pid={process.pid}, "
+            f"services={','.join(sorted(available_services)) or 'ssh-only'}",
             router_uuid,
         )
-        return self._urls(session_id, router_id, expires_at, token, app_enabled)
+        return self._urls(
+            session_id, router_id, expires_at, token, available_services
+        )
 
     def _mark_stopped(self, session_id: int, status: str = "stopped") -> None:
         now = datetime.now(UTC).replace(microsecond=0).isoformat()

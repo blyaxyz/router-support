@@ -105,12 +105,12 @@ journalctl -u router-support -n 100 --no-pager
 На роутере должен работать один `dbclient`. Если reverse-порт не появился, проверьте
 доступ к VPS:22, host key и `logread`.
 
-## LuCI/V2RayA возвращает ошибку
+## Web/V2RayA/NFQWS2 возвращает ошибку
 
 Убедитесь, что support-сессия активна и локальный сервис слушает ожидаемый порт:
 
 ```sh
-netstat -lntp | grep -E ':80|:2017|:2018'
+netstat -lntp | grep -E ':80|:2017|:8090'
 ```
 
 После добавления нового роутера обязательно выполните `sync-service-domains.sh`.

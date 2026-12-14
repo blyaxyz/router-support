@@ -82,9 +82,9 @@ function render() {
       }
       const links = card.querySelector('.support-links');
       for (const [label, url] of [
-        ['LuCI', session.luci_url],
+        ['Web', session.web_url],
         ['V2RayA', session.v2raya_url],
-        ['Web App', session.app_url],
+        ['NFQWS2', session.nfqws2_url],
       ].filter(([, url]) => url)) {
         const link = document.createElement('a');
         link.textContent = label;

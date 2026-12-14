@@ -34,13 +34,38 @@ http_post() {
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $bearer" \
             --data "$body" "$url"
-    elif command -v uclient-fetch >/dev/null 2>&1; then
-        uclient-fetch -q -T 30 -O - \
-            --header="Content-Type: application/json" \
-            --header="Authorization: Bearer $bearer" \
-            --post-data="$body" "$url"
+    elif command -v uclient-fetch >/dev/null 2>&1 &&
+         uclient_help="$(uclient-fetch --help 2>&1 || true)" &&
+         printf '%s' "$uclient_help" | grep -q -- '--header' &&
+         printf '%s' "$uclient_help" | grep -q -- '--post-data'; then
+        if printf '%s' "$uclient_help" | grep -q -- '--timeout'; then
+            uclient-fetch -q --timeout=30 -O - \
+                --header="Content-Type: application/json" \
+                --header="Authorization: Bearer $bearer" \
+                --post-data="$body" "$url"
+        else
+            uclient-fetch -q -O - \
+                --header="Content-Type: application/json" \
+                --header="Authorization: Bearer $bearer" \
+                --post-data="$body" "$url"
+        fi
+    elif command -v wget >/dev/null 2>&1 &&
+         wget_help="$(wget --help 2>&1 || true)" &&
+         printf '%s' "$wget_help" | grep -q -- '--header' &&
+         printf '%s' "$wget_help" | grep -q -- '--post-data'; then
+        if printf '%s' "$wget_help" | grep -q -- '--timeout'; then
+            wget -q --timeout=30 -O - \
+                --header="Content-Type: application/json" \
+                --header="Authorization: Bearer $bearer" \
+                --post-data="$body" "$url"
+        else
+            wget -q -O - \
+                --header="Content-Type: application/json" \
+                --header="Authorization: Bearer $bearer" \
+                --post-data="$body" "$url"
+        fi
     else
-        log "uclient-fetch or curl is required"
+        log "curl or an HTTP client with --header and --post-data support is required"
         return 127
     fi
 }
