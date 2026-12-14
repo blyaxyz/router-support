@@ -798,6 +798,9 @@ if [ "$ENABLE_TLS" -eq 1 ]; then
             --cert-name router-support-ip
             --ip-address "$IP_CERT_ADDRESS"
             -d "$DOMAIN"
+            -d "web.$DOMAIN"
+            -d "v2raya.$DOMAIN"
+            -d "nfqws2.$DOMAIN"
         )
         if [ -n "$EMAIL" ]; then
             CERTBOT_ARGS+=(--email "$EMAIL")
@@ -818,6 +821,7 @@ if [ "$ENABLE_TLS" -eq 1 ]; then
         CERTBOT_ARGS=(
             certonly --webroot --webroot-path /var/www/router-support-acme
             --cert-name router-support-domain -d "$DOMAIN"
+            -d "web.$DOMAIN" -d "v2raya.$DOMAIN" -d "nfqws2.$DOMAIN"
             --non-interactive --agree-tos
         )
         if [ -n "$EMAIL" ]; then
@@ -834,7 +838,10 @@ if [ "$ENABLE_TLS" -eq 1 ]; then
             /etc/letsencrypt/renewal-hooks/deploy/router-support-apache
         systemctl enable --now certbot.timer
     else
-        CERTBOT_ARGS=(--apache -d "$DOMAIN" --non-interactive --agree-tos --redirect)
+        CERTBOT_ARGS=(
+            --apache -d "$DOMAIN" -d "web.$DOMAIN" -d "v2raya.$DOMAIN"
+            -d "nfqws2.$DOMAIN" --non-interactive --agree-tos --redirect
+        )
         if [ -n "$EMAIL" ]; then
             CERTBOT_ARGS+=(--email "$EMAIL")
         else
@@ -907,6 +914,6 @@ echo "Without the engineer token you cannot sign in to the website."
 echo "Use the router connection token only when enrolling a new OpenWrt device."
 echo "Both tokens are also stored locally in: $ENV_FILE"
 echo "Only root can read this file."
-echo "After enrolling routers run: $INSTALL_ROOT/deploy/sync-service-domains.sh"
+echo "Service TLS names: web.$DOMAIN, v2raya.$DOMAIN, nfqws2.$DOMAIN"
 INSTALL_COMMITTED=1
 

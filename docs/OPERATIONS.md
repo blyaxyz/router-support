@@ -113,7 +113,8 @@ journalctl -u router-support -n 100 --no-pager
 netstat -lntp | grep -E ':80|:2017|:8090'
 ```
 
-После добавления нового роутера обязательно выполните `sync-service-domains.sh`.
+После обновления установки со старой схемы доменов один раз выполните
+`sync-service-domains.sh`.
 
 ## Веб-SSH не открывается
 

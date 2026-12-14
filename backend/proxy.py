@@ -35,7 +35,7 @@ class SupportProxyMiddleware:
         self.settings = settings
         domain = re.escape(settings.public_base_domain.lower())
         self.host_pattern = re.compile(
-            rf"^(web|v2raya|nfqws2)-r(\d+)\.{domain}(?::\d+)?$"
+            rf"^(web|v2raya|nfqws2)(?:-r(\d+))?\.{domain}(?::\d+)?$"
         )
         self.client = httpx.AsyncClient(follow_redirects=False, timeout=30)
 
@@ -48,6 +48,24 @@ class SupportProxyMiddleware:
                 (router_id,),
             ).fetchone()
 
+    def _session_for_token(self, token: str):
+        if not token:
+            return None
+        now = datetime.now(UTC)
+        with self.database.connect() as connection:
+            sessions = connection.execute(
+                """SELECT * FROM support_sessions
+                   WHERE status = 'active' AND expires_at > ?
+                   ORDER BY id DESC""",
+                (now.isoformat(),),
+            ).fetchall()
+        for session in sessions:
+            if tokens_match(
+                token, session["token_digest"], self.settings.device_token_pepper
+            ):
+                return session
+        return None
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -59,11 +77,7 @@ class SupportProxyMiddleware:
             await self.app(scope, receive, send)
             return
         service, router_id_text = matched.groups()
-        router_id = int(router_id_text)
-        session = self._session(router_id)
-        if not session or datetime.fromisoformat(session["expires_at"]) <= datetime.now(UTC):
-            await Response("Support session is not active", status_code=403)(scope, receive, send)
-            return
+        session = self._session(int(router_id_text)) if router_id_text else None
 
         if request.url.path == "/_router_support/auth":
             if request.method == "GET":
@@ -74,8 +88,9 @@ class SupportProxyMiddleware:
                 token = payload.get("token", "")
             except (ValueError, AttributeError):
                 token = ""
-            if not tokens_match(
-                token, session["token_digest"], self.settings.device_token_pepper
+            token_session = self._session_for_token(token)
+            if not token_session or (
+                session is not None and token_session["id"] != session["id"]
             ):
                 await JSONResponse({"detail": "invalid session token"}, status_code=401)(
                     scope, receive, send
@@ -90,9 +105,13 @@ class SupportProxyMiddleware:
             return
 
         token = request.cookies.get("rs_access", "")
-        if not tokens_match(token, session["token_digest"], self.settings.device_token_pepper):
+        token_session = self._session_for_token(token)
+        if not token_session or (
+            session is not None and token_session["id"] != session["id"]
+        ):
             await Response("Support authorization required", status_code=401)(scope, receive, send)
             return
+        session = token_session
 
         port = session[f"{service}_port"]
         query = request.url.query

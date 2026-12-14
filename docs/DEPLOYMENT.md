@@ -9,7 +9,8 @@
 - root или sudo;
 - публичный IPv4;
 - входящие TCP `80`, `443` и публичный SSH-порт (по умолчанию `22`);
-- DNS A-записи основного домена и wildcard-поддомена.
+- DNS A-записи основного домена и сервисных имён `web`, `v2raya`, `nfqws2`
+  (либо wildcard-поддомена).
 
 WSL 2 допускается только после включения systemd и настройки входящих портов на
 Windows-хосте. Ограничения NAT, mirrored networking и автозапуска описаны в
@@ -33,9 +34,8 @@ Telemt. Порт `80` остаётся Apache для HTTP-01 и автомати
 
 В режиме Telemt используется доменное имя, поскольку TLS-подключение непосредственно
 к IP не содержит SNI и не может быть отделено от MTProxy-трафика. При вводе IPv4 квиз
-автоматически использует `support.<IP>.sslip.io`. После регистрации новых роутеров
-`sync-service-domains.sh` обновляет одновременно SAN-сертификат и управляемые маршруты
-Telemt.
+автоматически использует `support.<IP>.sslip.io`. `sync-service-domains.sh` обновляет
+одновременно SAN-сертификат и четыре постоянных управляемых маршрута Telemt.
 
 ### Безопасное прерывание установки
 
@@ -76,10 +76,9 @@ support.example.com    A  203.0.113.10
 *.support.example.com  A  203.0.113.10
 ```
 
-Отдельные имена Web/V2RayA/NFQWS2 имеют вид `web-r1.support.example.com`,
-`v2raya-r1.support.example.com` и `nfqws2-r1.support.example.com`. Для первых 30
-роутеров скрипт выпускает SAN-сертификат.
-Для большего парка нужен wildcard-сертификат через DNS challenge.
+Имена Web/V2RayA/NFQWS2 постоянны: `web.support.example.com`,
+`v2raya.support.example.com` и `nfqws2.support.example.com`. Нужная сессия роутера
+определяется по её защищённому токену, поэтому размер парка не увеличивает сертификат.
 
 ## Сборка release
 
@@ -121,7 +120,7 @@ renewal каждые 12 часов отдельным systemd timer. Серти�
 
 У IP нет собственных поддоменов, поэтому сама панель доступна как
 `https://203.0.113.10`, а сервисы используют автоматически созданные имена вида
-`web-r1.support.203-0-113-10.sslip.io`. Эти DNS SAN входят в тот же сертификат.
+`web.support.203-0-113-10.sslip.io`. Эти DNS SAN входят в тот же сертификат.
 
 Проверка:
 
@@ -130,9 +129,9 @@ systemctl status router-support-certbot.timer
 /opt/router-support-certbot/bin/certbot certificates
 ```
 
-Профиль short-lived допускает до 25 имён; текущая схема поддерживает до семи роутеров
-на одном IP-сертификате. Для большего парка используйте собственный домен и wildcard
-сертификат через DNS challenge.
+Профиль short-lived допускает до 25 имён. Проект использует пять идентификаторов:
+публичный IP, панель и три постоянных сервисных DNS-имени, независимо от числа
+роутеров.
 
 Официальные материалы: [IP certificates в Certbot](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)
 и [профиль shortlived](https://letsencrypt.org/docs/profiles/).
@@ -233,7 +232,7 @@ wget -qO- https://raw.githubusercontent.com/blyaxyz/router-support/main/bootstra
 новым UUID сервер может восстановить ту же запись по MAC-адресу, сохранив порт, заметки
 и настройки сервисов. Для такой замены всё равно требуется действующий bootstrap-token.
 
-После регистрации на VPS:
+После обновления старой установки на VPS выполните один раз:
 
 ```sh
 /opt/router-support/deploy/sync-service-domains.sh

@@ -8,7 +8,6 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 CONFIG_FILE="${ROUTER_SUPPORT_TELEMT_CONFIG:-}"
 TELEMT_SERVICE="${ROUTER_SUPPORT_TELEMT_SERVICE:-telemt.service}"
 INTERNAL_PORT="${ROUTER_SUPPORT_INTERNAL_HTTPS_PORT:-}"
-DB_FILE="/opt/router-support/data/router-support.db"
 
 if [ -f "$ENV_FILE" ]; then
     [ -n "$CONFIG_FILE" ] || \
@@ -46,19 +45,7 @@ case "$INTERNAL_PORT" in ''|*[!0-9]*) echo "Invalid internal HTTPS port" >&2; ex
     exit 1
 }
 
-DOMAINS=("$DOMAIN")
-if [ -f "$DB_FILE" ]; then
-    mapfile -t ROUTER_IDS < <(
-        python3 -c "import sqlite3; c=sqlite3.connect('$DB_FILE'); [print(r[0]) for r in c.execute('SELECT id FROM routers ORDER BY id')]"
-    )
-    for router_id in "${ROUTER_IDS[@]}"; do
-        DOMAINS+=(
-            "web-r${router_id}.${DOMAIN}"
-            "v2raya-r${router_id}.${DOMAIN}"
-            "nfqws2-r${router_id}.${DOMAIN}"
-        )
-    done
-fi
+DOMAINS=("$DOMAIN" "web.$DOMAIN" "v2raya.$DOMAIN" "nfqws2.$DOMAIN")
 
 ROLLBACK_FILE="$(mktemp /tmp/router-support-telemt.XXXXXX)"
 cp -a "$CONFIG_FILE" "$ROLLBACK_FILE"

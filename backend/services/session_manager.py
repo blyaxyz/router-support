@@ -197,7 +197,7 @@ class SessionManager:
         available_services: set[str],
     ):
         domain = self.settings.public_base_domain
-        base = f"https://{{service}}-r{router_id}.{domain}/_router_support/auth#{token}"
+        base = f"https://{{service}}.{domain}/_router_support/auth#{token}"
         return SupportSessionResponse(
             id=session_id,
             status="active",
