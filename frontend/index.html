@@ -55,6 +55,14 @@ async function doCopyToken() {
       <button id="refresh">Обновить</button>
     </section>
     <p id="message" class="message" role="status"></p>
+    <section id="pending-panel" class="pending-panel" hidden>
+      <div class="pending-heading">
+        <div><p class="eyebrow">Карантин</p><h2>Ожидающие подключения</h2></div>
+        <span id="pending-count" class="status degraded">0</span>
+      </div>
+      <p class="pending-help">Удалённые или неизвестные агенты, которые продолжают обращаться к серверу.</p>
+      <div id="pending-connections" class="pending-list"></div>
+    </section>
     <section id="routers" class="grid" aria-live="polite"></section>
   </main>
   <template id="router-card">

@@ -196,10 +196,51 @@ def test_notes_and_delete_router_connection(tmp_path: Path):
         )
 
         deleted = client.delete(f"/api/routers/{UUID}", headers=headers)
-        assert deleted.status_code == 204
+        assert deleted.status_code == 200
+        assert deleted.json()["agent_removal"] == "offline"
         assert client.get("/api/routers", headers=headers).json() == []
         assert (tmp_path / "authorized_keys").read_text() == ""
         assert client.delete(f"/api/routers/{UUID}", headers=headers).status_code == 404
+
+        retry = client.post(
+            "/api/routers/heartbeat",
+            headers={"Authorization": f"Bearer {registration.json()['device_token']}"},
+            json={
+                "uuid": UUID,
+                "mac_address": "AA:BB:CC:DD:EE:FF",
+                "public_key": PUBLIC_KEY,
+                "ssh_host_key": "ssh-ed25519 " + "D" * 48,
+                "agent_protocol": 2,
+            },
+        )
+        assert retry.status_code == 401
+        assert retry.json()["detail"] == "device awaits engineer approval"
+
+        pending = client.get(
+            "/api/routers/pending-connections", headers=headers
+        ).json()
+        assert len(pending) == 1
+        assert pending[0]["uuid"] == UUID
+        assert pending[0]["trusted"] is True
+        assert pending[0]["restorable"] is True
+        accepted = client.post(
+            f"/api/routers/pending-connections/{pending[0]['id']}/accept",
+            headers=headers,
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["reverse_port"] == 22001
+        assert client.get(
+            "/api/routers/pending-connections", headers=headers
+        ).json() == []
+        restored = client.post(
+            "/api/routers/heartbeat",
+            headers={"Authorization": f"Bearer {registration.json()['device_token']}"},
+            json={"uuid": UUID, "public_key": PUBLIC_KEY, "agent_protocol": 2},
+        )
+        assert restored.status_code == 200
+        router = client.get("/api/routers", headers=headers).json()[0]
+        assert router["uuid"] == UUID
+        assert router["notes"] == "Склад №2, контакт Иван"
 
 
 def test_reenrollment_by_mac_preserves_router_and_reverse_port(tmp_path: Path):
@@ -246,6 +287,39 @@ def test_reenrollment_by_mac_preserves_router_and_reverse_port(tmp_path: Path):
         keys = (tmp_path / "authorized_keys").read_text()
         assert f"router-{SECOND_UUID}" in keys
         assert f"router-{UUID}" not in keys
+
+
+def test_unknown_agent_appears_in_quarantine_and_can_be_rejected(tmp_path: Path):
+    (tmp_path / "support_key.pub").write_text("ssh-ed25519 " + "C" * 48)
+    headers = {"Authorization": "Bearer engineer-test-token"}
+    with TestClient(
+        create_app(settings(tmp_path)), client=("127.0.0.1", 50000)
+    ) as client:
+        heartbeat = client.post(
+            "/api/routers/heartbeat",
+            headers={"Authorization": "Bearer unknown-device-token"},
+            json={
+                "uuid": SECOND_UUID,
+                "mac_address": "AA:BB:CC:DD:EE:10",
+                "public_key": "ssh-ed25519 " + "B" * 48,
+                "agent_protocol": 2,
+            },
+        )
+        assert heartbeat.status_code == 401
+        pending = client.get(
+            "/api/routers/pending-connections", headers=headers
+        ).json()
+        assert len(pending) == 1
+        assert pending[0]["trusted"] is False
+        assert pending[0]["restorable"] is True
+
+        rejected = client.delete(
+            f"/api/routers/pending-connections/{pending[0]['id']}", headers=headers
+        )
+        assert rejected.status_code == 204
+        assert client.get(
+            "/api/routers/pending-connections", headers=headers
+        ).json() == []
 
 
 def test_active_session_can_be_stopped_from_another_admin_client(tmp_path: Path):

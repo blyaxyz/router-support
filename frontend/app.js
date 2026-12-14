@@ -1,4 +1,4 @@
-const state = { routers: [], sessions: new Map() };
+const state = { routers: [], pending: [], sessions: new Map() };
 let terminalSocket = null;
 let logsTimer = null;
 let terminalBuffer = '';
@@ -12,7 +12,40 @@ const elements = {
   degraded: document.querySelector('#degraded'),
   offline: document.querySelector('#offline'),
   template: document.querySelector('#router-card'),
+  pendingPanel: document.querySelector('#pending-panel'),
+  pendingConnections: document.querySelector('#pending-connections'),
+  pendingCount: document.querySelector('#pending-count'),
 };
+
+function renderPendingConnections() {
+  elements.pendingPanel.hidden = state.pending.length === 0;
+  elements.pendingCount.textContent = state.pending.length;
+  elements.pendingConnections.replaceChildren();
+  for (const connection of state.pending) {
+    const item = document.createElement('article');
+    item.className = 'pending-item';
+    const details = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = `${connection.trusted ? 'Знакомое удалённое устройство' : 'Неизвестное устройство'} · ${connection.name || 'OpenWrt'}`;
+    const metadata = document.createElement('small');
+    metadata.textContent = `UUID ${connection.uuid} · MAC ${connection.mac_address || '—'} · IP ${connection.public_ip || '—'} · попыток ${connection.attempt_count}`;
+    details.append(title, metadata);
+    const actions = document.createElement('div');
+    actions.className = 'pending-actions';
+    const accept = document.createElement('button');
+    accept.textContent = 'Принять';
+    accept.disabled = !connection.restorable;
+    accept.title = connection.restorable ? '' : 'Агент не передал SSH-ключ; его нужно обновить или переустановить';
+    accept.addEventListener('click', () => acceptPendingConnection(connection));
+    const reject = document.createElement('button');
+    reject.textContent = 'Отклонить';
+    reject.className = 'danger';
+    reject.addEventListener('click', () => rejectPendingConnection(connection));
+    actions.append(accept, reject);
+    item.append(details, actions);
+    elements.pendingConnections.append(item);
+  }
+}
 
 function requireAccess(response) {
   if (response.status === 401 || response.status === 403) {
@@ -30,6 +63,7 @@ function relativeTime(value) {
 }
 
 function render() {
+  renderPendingConnections();
   const query = elements.search.value.trim().toLowerCase();
   const filtered = state.routers.filter((router) =>
     [router.uuid, router.name, router.model, router.mac_address, router.public_ip,
@@ -135,21 +169,52 @@ async function saveNotes(router, textarea, button) {
 async function deleteRouter(router) {
   const confirmed = window.confirm(
     `Удалить подключение «${router.name}»?\n\n` +
-    'Активная поддержка будет завершена, агент остановлен, а ключ и история устройства удалены с сервера. ' +
-    'Для возврата устройства потребуется заново настроить подключение на OpenWrt.'
+    'Активная поддержка будет завершена. Если роутер онлайн, сервер отправит команду полного удаления агента и его идентичности. ' +
+    'Если команда не дойдёт, повторное обращение появится в карантине для восстановления.'
   );
   if (!confirmed) return;
   try {
     const response = await fetch(`/api/routers/${router.uuid}`, { method: 'DELETE' });
     requireAccess(response);
+    const result = await response.json();
     if (!response.ok) {
-      const result = await response.json();
       throw new Error(result.detail || `Ошибка удаления: ${response.status}`);
     }
     state.sessions.delete(router.uuid);
     state.routers = state.routers.filter((item) => item.uuid !== router.uuid);
     render();
+    elements.message.textContent = result.agent_removal === 'requested'
+      ? 'Подключение удалено; команда полного удаления отправлена агенту.'
+      : 'Подключение удалено с сервера. Роутер был офлайн; его следующее обращение появится в карантине.';
     elements.message.textContent = `Подключение «${router.name}» удалено`;
+  } catch (error) {
+    elements.message.textContent = error.message;
+  }
+}
+
+async function acceptPendingConnection(connection) {
+  if (!connection.trusted && !window.confirm(
+    'Идентичность этого устройства ранее не была сохранена сервером. Принять неизвестное подключение?'
+  )) return;
+  try {
+    const response = await fetch(`/api/routers/pending-connections/${connection.id}/accept`, { method: 'POST' });
+    requireAccess(response);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || `Ошибка восстановления: ${response.status}`);
+    elements.message.textContent = `Устройство принято, reverse-порт ${result.reverse_port}. Ожидается переподключение туннеля.`;
+    await loadRouters();
+  } catch (error) {
+    elements.message.textContent = error.message;
+  }
+}
+
+async function rejectPendingConnection(connection) {
+  try {
+    const response = await fetch(`/api/routers/pending-connections/${connection.id}`, { method: 'DELETE' });
+    requireAccess(response);
+    if (!response.ok) throw new Error(`Ошибка отклонения: ${response.status}`);
+    state.pending = state.pending.filter((item) => item.id !== connection.id);
+    render();
   } catch (error) {
     elements.message.textContent = error.message;
   }
@@ -344,15 +409,19 @@ async function toggleSupport(uuid, button) {
 async function loadRouters() {
   elements.message.textContent = 'Загрузка…';
   try {
-    const [routersResponse, sessionsResponse] = await Promise.all([
+    const [routersResponse, sessionsResponse, pendingResponse] = await Promise.all([
       fetch('/api/routers'),
       fetch('/api/sessions/active'),
+      fetch('/api/routers/pending-connections'),
     ]);
     requireAccess(routersResponse);
     requireAccess(sessionsResponse);
+    requireAccess(pendingResponse);
     if (!routersResponse.ok) throw new Error(`Ошибка API: ${routersResponse.status}`);
     if (!sessionsResponse.ok) throw new Error(`Ошибка сессий: ${sessionsResponse.status}`);
+    if (!pendingResponse.ok) throw new Error(`Ошибка карантина: ${pendingResponse.status}`);
     state.routers = await routersResponse.json();
+    state.pending = await pendingResponse.json();
     const activeSessions = await sessionsResponse.json();
     state.sessions.clear();
     for (const session of activeSessions) {

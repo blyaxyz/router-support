@@ -266,7 +266,8 @@ heartbeat() {
         fi
     done
     mac_value="$(device_mac_address)"
-    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"agent_protocol\":2}"
+    device_public_key="$(dropbearkey -y -f "$KEY_FILE" 2>/dev/null | awk '/^ssh-(ed25519|rsa) / { print; exit }')"
+    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2}"
     if ! http_post_json heartbeat "$SERVER_URL/api/routers/heartbeat" \
         "$DEVICE_TOKEN" "$body" '.support_public_key'; then
         return 1

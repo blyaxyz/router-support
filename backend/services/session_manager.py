@@ -324,21 +324,26 @@ class SessionManager:
 
     def disconnect_router_agent(
         self, router_uuid: str, ssh_port: int, router_host_key: str
-    ) -> None:
+    ) -> bool:
         if not self.tunnel_is_listening(ssh_port):
             logger.info(
                 "router agent disconnect skipped: tunnel absent router_uuid=%s reverse_port=%s",
                 router_uuid,
                 ssh_port,
             )
-            return
+            return False
         try:
             self._write_known_host(ssh_port, router_host_key)
             result = subprocess.run(
                 [
                     *self._ssh_base_command(ssh_port),
                     "root@127.0.0.1",
-                    "nohup sh -c 'sleep 1; /etc/init.d/router-support stop' "
+                    "nohup sh -c 'sleep 1; "
+                    "if [ -x /usr/sbin/router-support-uninstall ]; then "
+                    "/usr/sbin/router-support-uninstall --purge; "
+                    "elif [ -x /etc/init.d/router-support ]; then "
+                    "/etc/init.d/router-support stop; "
+                    "/etc/init.d/router-support disable; fi' "
                     ">/dev/null 2>&1 &",
                 ],
                 stdin=subprocess.DEVNULL,
@@ -357,12 +362,14 @@ class SessionManager:
                     result.returncode,
                     result.stderr[-1000:],
                 )
+                return False
             else:
                 logger.info(
                     "router agent disconnect requested router_uuid=%s reverse_port=%s",
                     router_uuid,
                     ssh_port,
                 )
+                return True
         except (OSError, subprocess.TimeoutExpired, HTTPException) as error:
             logger.warning(
                 "router agent disconnect failed router_uuid=%s reverse_port=%s error=%s",
@@ -370,6 +377,7 @@ class SessionManager:
                 ssh_port,
                 error,
             )
+            return False
 
     def terminal_spec(self, router_uuid: str) -> tuple[int, list[str]]:
         router = self._router_for_access(router_uuid)

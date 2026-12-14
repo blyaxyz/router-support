@@ -62,7 +62,20 @@ class HeartbeatRequest(BaseModel):
     ram_mb: int | None = Field(default=None, ge=1, le=65536)
     mac_address: str | None = None
     ssh_host_key: str | None = Field(default=None, min_length=40, max_length=16384)
+    public_key: str | None = Field(default=None, min_length=40, max_length=16384)
     agent_protocol: int | None = Field(default=None, ge=0, le=1000)
+
+    @field_validator("public_key")
+    @classmethod
+    def validate_public_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if "\n" in value or "\r" in value or not value.startswith(
+            ("ssh-ed25519 ", "ssh-rsa ")
+        ):
+            raise ValueError("invalid device public key")
+        return value
 
     @field_validator("mac_address")
     @classmethod
@@ -88,6 +101,23 @@ class SupportSessionResponse(BaseModel):
     web_url: str | None
     v2raya_url: str | None
     nfqws2_url: str | None
+
+
+class PendingConnectionResponse(BaseModel):
+    id: int
+    uuid: UUID
+    status: Literal["pending", "revoked", "accepted", "rejected"]
+    trusted: bool
+    name: str
+    model: str
+    firmware: str
+    mac_address: str
+    public_ip: str
+    agent_protocol: int
+    first_seen: datetime
+    last_seen: datetime
+    attempt_count: int
+    restorable: bool
 
 
 class RouterResponse(BaseModel):

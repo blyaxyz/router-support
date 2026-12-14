@@ -129,3 +129,23 @@ def test_generic_service_host_resolves_session_by_token(tmp_path: Path):
         # closing its transport through the synchronous event-loop helper.
         import asyncio
         asyncio.run(middleware.client.aclose())
+
+
+def test_router_disconnect_requests_full_agent_purge(tmp_path: Path, monkeypatch):
+    manager = SessionManager(Database(tmp_path / "disconnect.db"), settings(tmp_path))
+    captured = {}
+    monkeypatch.setattr(manager, "tunnel_is_listening", lambda port: True)
+    monkeypatch.setattr(manager, "_write_known_host", lambda port, key: None)
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(
+        "backend.services.session_manager.subprocess.run", fake_run
+    )
+
+    assert manager.disconnect_router_agent(
+        "router-uuid", 22001, "ssh-ed25519 host-key"
+    ) is True
+    assert "router-support-uninstall --purge" in captured["command"][-1]

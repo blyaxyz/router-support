@@ -73,6 +73,31 @@ CREATE TABLE IF NOT EXISTS event_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_event_logs_created_at ON event_logs(created_at);
+
+CREATE TABLE IF NOT EXISTS pending_connections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    trusted INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    firmware TEXT NOT NULL DEFAULT '',
+    ram_mb INTEGER,
+    mac_address TEXT NOT NULL DEFAULT '',
+    public_key TEXT NOT NULL DEFAULT '',
+    router_ssh_host_key TEXT NOT NULL DEFAULT '',
+    token_digest TEXT NOT NULL,
+    preferred_ssh_port INTEGER,
+    notes TEXT NOT NULL DEFAULT '',
+    public_ip TEXT NOT NULL DEFAULT '',
+    agent_protocol INTEGER NOT NULL DEFAULT 0,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_connections_status_last_seen
+ON pending_connections(status, last_seen);
 """
 
 

@@ -28,6 +28,7 @@ from backend.schemas import (
     HeartbeatResponse,
     RegisterRequest,
     RegisterResponse,
+    PendingConnectionResponse,
     RenameRouterRequest,
     RouterNotesRequest,
     RouterResponse,
@@ -55,6 +56,108 @@ def _all_key_rows(connection: sqlite3.Connection) -> list[dict]:
             "SELECT uuid, public_key, ssh_port FROM routers ORDER BY ssh_port"
         ).fetchall()
     ]
+
+
+def _record_unknown_connection(
+    payload: HeartbeatRequest, request: Request, token: str, now: datetime
+) -> None:
+    database = request.app.state.database
+    settings = request.app.state.settings
+    uuid = str(payload.uuid)
+    presented_digest = token_digest(token, settings.device_token_pepper)
+    client_ip = external_client_ip(request.scope)
+    public_ip = str(client_ip) if isinstance(client_ip, IPv4Address) else ""
+    with database.connect() as connection:
+        existing = connection.execute(
+            "SELECT * FROM pending_connections WHERE uuid = ?", (uuid,)
+        ).fetchone()
+        if existing and existing["trusted"]:
+            same_token = secrets.compare_digest(
+                presented_digest, existing["token_digest"]
+            )
+            same_key = not payload.public_key or secrets.compare_digest(
+                payload.public_key, existing["public_key"]
+            )
+            if not (same_token and same_key):
+                logger.warning(
+                    "recovery attempt identity mismatch router_uuid=%s source=%s",
+                    uuid,
+                    public_ip or "unknown",
+                )
+                return
+            connection.execute(
+                """UPDATE pending_connections SET status = 'pending', name = ?,
+                   model = ?, firmware = ?, ram_mb = ?, mac_address = ?,
+                   router_ssh_host_key = ?, public_ip = ?, agent_protocol = ?,
+                   last_seen = ?, attempt_count = attempt_count + 1 WHERE id = ?""",
+                (
+                    payload.hostname or existing["name"],
+                    payload.model or existing["model"],
+                    payload.firmware or existing["firmware"],
+                    payload.ram_mb or existing["ram_mb"],
+                    payload.mac_address or existing["mac_address"],
+                    payload.ssh_host_key or existing["router_ssh_host_key"],
+                    public_ip,
+                    payload.agent_protocol or existing["agent_protocol"],
+                    now.isoformat(),
+                    existing["id"],
+                ),
+            )
+            trusted = True
+        else:
+            if not payload.public_key:
+                return
+            connection.execute(
+                """DELETE FROM pending_connections WHERE id IN (
+                       SELECT id FROM pending_connections
+                       WHERE trusted = 0 AND status != 'accepted'
+                       ORDER BY last_seen ASC LIMIT MAX(
+                           (SELECT count(*) FROM pending_connections
+                            WHERE trusted = 0 AND status != 'accepted') - 199, 0
+                       )
+                   )"""
+            )
+            connection.execute(
+                """INSERT INTO pending_connections
+                   (uuid, status, trusted, name, model, firmware, ram_mb,
+                    mac_address, public_key, router_ssh_host_key, token_digest,
+                    public_ip, agent_protocol, first_seen, last_seen, attempt_count)
+                   VALUES (?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                   ON CONFLICT(uuid) DO UPDATE SET
+                     status = 'pending', name = excluded.name, model = excluded.model,
+                     firmware = excluded.firmware, ram_mb = excluded.ram_mb,
+                     mac_address = excluded.mac_address,
+                     public_key = excluded.public_key,
+                     router_ssh_host_key = excluded.router_ssh_host_key,
+                     token_digest = excluded.token_digest,
+                     public_ip = excluded.public_ip,
+                     agent_protocol = excluded.agent_protocol,
+                     last_seen = excluded.last_seen,
+                     attempt_count = pending_connections.attempt_count + 1""",
+                (
+                    uuid,
+                    payload.hostname or "",
+                    payload.model or "",
+                    payload.firmware or "",
+                    payload.ram_mb,
+                    payload.mac_address or "",
+                    payload.public_key or "",
+                    payload.ssh_host_key or "",
+                    presented_digest,
+                    public_ip,
+                    payload.agent_protocol or 0,
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            trusted = False
+    record_event(
+        database,
+        "warning" if trusted else "info",
+        "pending_connection",
+        f"unregistered device is requesting recovery; trusted={trusted}, source={public_ip or 'unknown'}",
+        uuid,
+    )
 
 
 @router.post("/register", response_model=RegisterResponse, status_code=200)
@@ -193,8 +296,12 @@ def heartbeat(
                FROM routers WHERE uuid = ?""",
             (str(payload.uuid),),
         ).fetchone()
-        if not row or not tokens_match(token, row["token_digest"], settings.device_token_pepper):
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid device credentials")
+    if not row:
+        _record_unknown_connection(payload, request, token, now)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "device awaits engineer approval")
+    if not tokens_match(token, row["token_digest"], settings.device_token_pepper):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid device credentials")
+    with request.app.state.database.connect() as connection:
         updates = {"last_seen": now.isoformat()}
         client_ip = external_client_ip(request.scope)
         lookup_ip = ""
@@ -304,6 +411,120 @@ def list_routers(request: Request):
     return result
 
 
+@router.get(
+    "/pending-connections",
+    response_model=list[PendingConnectionResponse],
+    dependencies=[Depends(_require_engineer)],
+)
+def list_pending_connections(request: Request):
+    with request.app.state.database.connect() as connection:
+        rows = connection.execute(
+            """SELECT id, uuid, status, trusted, name, model, firmware,
+                      mac_address, public_ip, agent_protocol, first_seen,
+                      last_seen, attempt_count, public_key
+               FROM pending_connections WHERE status = 'pending'
+               ORDER BY last_seen DESC"""
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["trusted"] = bool(row["trusted"])
+        item["restorable"] = bool(row["public_key"])
+        result.append(PendingConnectionResponse(**item))
+    return result
+
+
+@router.post(
+    "/pending-connections/{connection_id}/accept",
+    dependencies=[Depends(_require_engineer)],
+)
+def accept_pending_connection(connection_id: int, request: Request):
+    settings = request.app.state.settings
+    database = request.app.state.database
+    now = _now().isoformat()
+    with database.connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        pending = connection.execute(
+            "SELECT * FROM pending_connections WHERE id = ? AND status = 'pending'",
+            (connection_id,),
+        ).fetchone()
+        if not pending:
+            raise HTTPException(404, "pending connection not found")
+        if not pending["public_key"]:
+            raise HTTPException(
+                409, "device did not provide its SSH key; update or reinstall its agent"
+            )
+        conflict = connection.execute(
+            "SELECT id FROM routers WHERE uuid = ? OR (mac_address != '' AND UPPER(mac_address) = UPPER(?))",
+            (pending["uuid"], pending["mac_address"]),
+        ).fetchone()
+        if conflict:
+            raise HTTPException(409, "device UUID or MAC is already registered")
+        used = {
+            row[0] for row in connection.execute("SELECT ssh_port FROM routers").fetchall()
+        }
+        preferred = pending["preferred_ssh_port"]
+        reverse_port = preferred if preferred and preferred not in used else next(
+            (
+                port for port in range(
+                    settings.reverse_port_start, settings.reverse_port_end + 1
+                ) if port not in used
+            ),
+            None,
+        )
+        if reverse_port is None:
+            raise HTTPException(503, "reverse SSH port pool exhausted")
+        cursor = connection.execute(
+            """INSERT INTO routers
+               (uuid, name, model, firmware, ram_mb, mac_address, ssh_port,
+                public_key, router_ssh_host_key, token_digest, notes, public_ip,
+                agent_protocol, created_at, last_seen)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                pending["uuid"], pending["name"] or "Recovered OpenWrt",
+                pending["model"], pending["firmware"], pending["ram_mb"],
+                pending["mac_address"], reverse_port, pending["public_key"],
+                pending["router_ssh_host_key"], pending["token_digest"],
+                pending["notes"], pending["public_ip"], pending["agent_protocol"],
+                now, now,
+            ),
+        )
+        for name, local_port in (("web", 80), ("v2raya", 2017), ("nfqws2", 8090)):
+            connection.execute(
+                "INSERT INTO services (router_id, name, local_port, enabled) VALUES (?, ?, ?, 0)",
+                (cursor.lastrowid, name, local_port),
+            )
+        connection.execute(
+            "UPDATE pending_connections SET status = 'accepted' WHERE id = ?",
+            (connection_id,),
+        )
+        sync_authorized_keys(settings.authorized_keys_file, _all_key_rows(connection))
+    record_event(
+        database,
+        "warning" if not pending["trusted"] else "info",
+        "pending_connection",
+        f"device recovery accepted; trusted={bool(pending['trusted'])}, reverse_port={reverse_port}",
+        pending["uuid"],
+    )
+    return {"status": "accepted", "uuid": pending["uuid"], "reverse_port": reverse_port}
+
+
+@router.delete(
+    "/pending-connections/{connection_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(_require_engineer)],
+)
+def reject_pending_connection(connection_id: int, request: Request):
+    with request.app.state.database.connect() as connection:
+        cursor = connection.execute(
+            "UPDATE pending_connections SET status = 'rejected' WHERE id = ? AND status = 'pending'",
+            (connection_id,),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(404, "pending connection not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.patch(
     "/{router_uuid}",
     dependencies=[Depends(_require_engineer)],
@@ -332,14 +553,15 @@ def update_router_notes(
 
 @router.delete(
     "/{router_uuid}",
-    status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(_require_engineer)],
 )
-def delete_router(router_uuid: str, request: Request) -> Response:
+def delete_router(router_uuid: str, request: Request):
     database = request.app.state.database
     with database.connect() as connection:
         row = connection.execute(
-            """SELECT id, ssh_port, router_ssh_host_key
+            """SELECT id, uuid, name, model, firmware, ram_mb, mac_address,
+                      ssh_port, public_key, router_ssh_host_key, token_digest,
+                      notes, public_ip, agent_protocol, created_at, last_seen
                FROM routers WHERE uuid = ?""",
             (router_uuid,),
         ).fetchone()
@@ -351,10 +573,37 @@ def delete_router(router_uuid: str, request: Request) -> Response:
         ).fetchall()
     for session in sessions:
         request.app.state.session_manager.stop(session["id"])
-    request.app.state.session_manager.disconnect_router_agent(
+    agent_removal_requested = request.app.state.session_manager.disconnect_router_agent(
         router_uuid, row["ssh_port"], row["router_ssh_host_key"]
     )
     with database.connect() as connection:
+        now = _now().isoformat()
+        connection.execute(
+            """INSERT INTO pending_connections
+               (uuid, status, trusted, name, model, firmware, ram_mb,
+                mac_address, public_key, router_ssh_host_key, token_digest,
+                preferred_ssh_port, notes, public_ip, agent_protocol,
+                first_seen, last_seen, attempt_count)
+               VALUES (?, 'revoked', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+               ON CONFLICT(uuid) DO UPDATE SET
+                 status = 'revoked', trusted = 1, name = excluded.name,
+                 model = excluded.model, firmware = excluded.firmware,
+                 ram_mb = excluded.ram_mb, mac_address = excluded.mac_address,
+                 public_key = excluded.public_key,
+                 router_ssh_host_key = excluded.router_ssh_host_key,
+                 token_digest = excluded.token_digest,
+                 preferred_ssh_port = excluded.preferred_ssh_port,
+                 notes = excluded.notes, public_ip = excluded.public_ip,
+                 agent_protocol = excluded.agent_protocol,
+                 first_seen = excluded.first_seen, last_seen = excluded.last_seen,
+                 attempt_count = 0""",
+            (
+                row["uuid"], row["name"], row["model"], row["firmware"],
+                row["ram_mb"], row["mac_address"], row["public_key"],
+                row["router_ssh_host_key"], row["token_digest"], row["ssh_port"],
+                row["notes"], row["public_ip"], row["agent_protocol"], now, now,
+            ),
+        )
         connection.execute("DELETE FROM routers WHERE id = ?", (row["id"],))
         sync_authorized_keys(
             request.app.state.settings.authorized_keys_file,
@@ -373,7 +622,10 @@ def delete_router(router_uuid: str, request: Request) -> Response:
         f"device connection deleted; reverse_port={row['ssh_port']}",
         router_uuid,
     )
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return {
+        "status": "deleted",
+        "agent_removal": "requested" if agent_removal_requested else "offline",
+    }
 
 
 @router.get(
