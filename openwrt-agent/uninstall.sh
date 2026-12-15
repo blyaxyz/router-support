@@ -45,7 +45,13 @@ remove_matching_line() {
     pattern="$2"
     [ -f "$file" ] || return 0
     temporary="$file.router-support.tmp"
-    grep -vF "$pattern" "$file" >"$temporary" || true
+    # known_hosts entries begin with the host field, so the pattern has to sit
+    # at the start of the line or right after a comma. A plain substring match
+    # would also drop an unrelated entry: for SSH_HOST=support.example.com the
+    # line "oldsupport.example.com ssh-ed25519 ..." contains the pattern too.
+    awk -v needle="$pattern" '
+        index($0, needle) != 1 && index($0, "," needle) == 0
+    ' "$file" >"$temporary" || true
     chmod 600 "$temporary"
     mv "$temporary" "$file"
 }

@@ -61,3 +61,24 @@ def test_ip_information_is_cached_for_current_address(tmp_path: Path, monkeypatc
         "ip_isp": "Google LLC",
         "ip_asn": "15169",
     }
+
+
+def test_malformed_connection_field_is_survived(tmp_path: Path, monkeypatch):
+    """A JSON object whose "connection" is not an object must not raise."""
+    database = Database(tmp_path / "lookup-bad.db")
+    database.initialize()
+    with database.connect() as connection:
+        connection.execute(
+            """INSERT INTO routers
+               (uuid, name, ssh_port, public_key, token_digest, public_ip,
+                created_at, last_seen)
+               VALUES ('uuid-1', 'router', 22001, 'key', 'digest',
+                       '8.8.8.8', 'now', 'now')"""
+        )
+
+    def fake_urlopen(request, timeout=None):
+        return FakeResponse({"connection": "not-an-object"})
+
+    monkeypatch.setattr("backend.ip_lookup.urlopen", fake_urlopen)
+
+    enrich_router_ip(database, 1, "8.8.8.8", "https://ipwho.is/{ip}")

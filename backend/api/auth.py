@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import secrets
 from shlex import quote
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 
 from backend.access import external_client_ip
+from backend.security import secrets_match
 from backend.auth import (
     ENGINEER_COOKIE,
     ENGINEER_COOKIE_SECONDS,
@@ -57,7 +57,7 @@ def login(
     supplied = ""
     if authorization and authorization.startswith("Bearer "):
         supplied = authorization.removeprefix("Bearer ").strip()
-    if not supplied or not secrets.compare_digest(supplied, expected):
+    if not supplied or not secrets_match(supplied, expected):
         retry_after = limiter.record_failure(client_ip)
         if retry_after:
             raise HTTPException(

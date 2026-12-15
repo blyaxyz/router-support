@@ -25,50 +25,174 @@ json_escape() {
     printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/[[:cntrl:]]/ /g'
 }
 
+# --- http client section (start) ---
+# Vendor firmware hides its real capabilities from --help: uclient-fetch may be
+# a symlink to a wget without long options, and busybox wget only advertises
+# --header/--post-data when it was built with FEATURE_WGET_LONG_OPTIONS. The
+# client is therefore chosen by actually sending the request instead of
+# parsing help text, and the first client that works is remembered.
+HTTP_CLIENT=""
+HTTP_CLIENT_ERROR=""
+# Diagnostics are best effort: a device whose temp directory is not writable
+# must still be able to talk to the server, only without the client detail.
+HTTP_DETAIL_FILE=""
+HTTP_BODY_FILE=""
+
+http_detail_prepare() {
+    HTTP_DETAIL_FILE="$(mktemp "${TMPDIR:-/tmp}/router-support-http-detail.XXXXXX" \
+        2>/dev/null)" || HTTP_DETAIL_FILE=""
+    HTTP_BODY_FILE="$(mktemp "${TMPDIR:-/tmp}/router-support-http-body.XXXXXX" \
+        2>/dev/null)" || HTTP_BODY_FILE=""
+}
+
+http_temp_cleanup() {
+    [ -z "$HTTP_DETAIL_FILE" ] || rm -f "$HTTP_DETAIL_FILE"
+    [ -z "$HTTP_BODY_FILE" ] || rm -f "$HTTP_BODY_FILE"
+}
+
+http_option_error() {
+    [ -n "$HTTP_DETAIL_FILE" ] || return 1
+    grep -Eiq \
+        'unrecognized option|unknown option|invalid option|illegal option|unsupported option|usage:' \
+        "$HTTP_DETAIL_FILE"
+}
+
+# Shell function names cannot contain the hyphen used by "uclient-fetch", so
+# the dispatch is written out instead of assembled from the client name; the
+# assembled form silently resolved to "command not found".
+http_post_selected() {
+    case "$1" in
+        curl) http_post_curl "$2" "$3" "$4" ;;
+        uclient-fetch) http_post_uclient_fetch "$2" "$3" "$4" ;;
+        wget) http_post_wget "$2" "$3" "$4" ;;
+        *) return 127 ;;
+    esac
+}
+
+http_attempt() {
+    if [ -n "$HTTP_DETAIL_FILE" ] && [ -n "$HTTP_BODY_FILE" ]; then
+        http_post_selected "$1" "$url" "$bearer" "$body" \
+            >"$HTTP_BODY_FILE" 2>"$HTTP_DETAIL_FILE"
+    else
+        http_post_selected "$1" "$url" "$bearer" "$body"
+    fi
+}
+
+http_client_candidates() {
+    for client_name in curl uclient-fetch wget; do
+        if command -v "$client_name" >/dev/null 2>&1; then
+            printf '%s\n' "$client_name"
+        fi
+    done
+    # The loop ends with the exit status of the last "command -v", which is
+    # nonzero whenever a client is missing; under "set -eu" that would abort
+    # the agent on exactly the routers that have only one HTTP client.
+    return 0
+}
+
+http_post_curl() {
+    curl --fail --silent --show-error --connect-timeout 8 --max-time 30 \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer $bearer" \
+        --data "$body" "$url"
+}
+
+http_post_uclient_fetch() {
+    uclient_help="$(uclient-fetch --help 2>&1 || true)"
+    if printf '%s' "$uclient_help" | grep -q -- '--timeout'; then
+        uclient-fetch -q --timeout=30 -O - \
+            --header="Content-Type: application/json" \
+            --header="Authorization: Bearer $bearer" \
+            --post-data="$body" "$url"
+    else
+        uclient-fetch -q -O - \
+            --header="Content-Type: application/json" \
+            --header="Authorization: Bearer $bearer" \
+            --post-data="$body" "$url"
+    fi
+}
+
+http_post_wget() {
+    wget_help="$(wget --help 2>&1 || true)"
+    if printf '%s' "$wget_help" | grep -q -- '--timeout'; then
+        wget -q --timeout=30 -O - \
+            --header="Content-Type: application/json" \
+            --header="Authorization: Bearer $bearer" \
+            --post-data="$body" "$url"
+    else
+        wget -q -O - \
+            --header="Content-Type: application/json" \
+            --header="Authorization: Bearer $bearer" \
+            --post-data="$body" "$url"
+    fi
+}
+
 http_post() {
     url="$1"
     bearer="$2"
     body="$3"
-    if command -v curl >/dev/null 2>&1; then
-        curl --fail --silent --show-error --connect-timeout 8 --max-time 30 \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $bearer" \
-            --data "$body" "$url"
-    elif command -v uclient-fetch >/dev/null 2>&1 &&
-         uclient_help="$(uclient-fetch --help 2>&1 || true)" &&
-         printf '%s' "$uclient_help" | grep -q -- '--header' &&
-         printf '%s' "$uclient_help" | grep -q -- '--post-data'; then
-        if printf '%s' "$uclient_help" | grep -q -- '--timeout'; then
-            uclient-fetch -q --timeout=30 -O - \
-                --header="Content-Type: application/json" \
-                --header="Authorization: Bearer $bearer" \
-                --post-data="$body" "$url"
+    HTTP_CLIENT_ERROR=""
+    probed=""
+    http_detail_prepare
+    candidates="$(http_client_candidates)"
+    # shellcheck disable=SC2086 # deliberate word splitting over client names
+    for client_name in $HTTP_CLIENT $candidates; do
+        [ -n "$client_name" ] || continue
+        case " $probed " in
+            *" $client_name "*) continue ;;
+        esac
+        probed="$probed $client_name"
+        if http_attempt "$client_name"; then
+            status=0
         else
-            uclient-fetch -q -O - \
-                --header="Content-Type: application/json" \
-                --header="Authorization: Bearer $bearer" \
-                --post-data="$body" "$url"
+            status=$?
         fi
-    elif command -v wget >/dev/null 2>&1 &&
-         wget_help="$(wget --help 2>&1 || true)" &&
-         printf '%s' "$wget_help" | grep -q -- '--header' &&
-         printf '%s' "$wget_help" | grep -q -- '--post-data'; then
-        if printf '%s' "$wget_help" | grep -q -- '--timeout'; then
-            wget -q --timeout=30 -O - \
-                --header="Content-Type: application/json" \
-                --header="Authorization: Bearer $bearer" \
-                --post-data="$body" "$url"
-        else
-            wget -q -O - \
-                --header="Content-Type: application/json" \
-                --header="Authorization: Bearer $bearer" \
-                --post-data="$body" "$url"
+        if [ "$status" -eq 0 ]; then
+            [ -z "$HTTP_BODY_FILE" ] || cat "$HTTP_BODY_FILE"
+            http_temp_cleanup
+            HTTP_CLIENT="$client_name"
+            return 0
         fi
+        detail=""
+        if [ -n "$HTTP_DETAIL_FILE" ]; then
+            detail="$(tail -n 2 "$HTTP_DETAIL_FILE" 2>/dev/null | tr '\n' ' ')"
+        fi
+        HTTP_CLIENT_ERROR="${HTTP_CLIENT_ERROR}${HTTP_CLIENT_ERROR:+; }$client_name (exit $status): ${detail:-no detail}"
+        # A response body proves that the request reached a server. Return it to
+        # http_post_json(), which knows the endpoint-specific success field. In
+        # particular, old uclient-fetch builds may return exit 8 for HTTP 201.
+        # Retrying here would concatenate two JSON documents and could rotate a
+        # registration token twice.
+        if [ -n "$HTTP_BODY_FILE" ] && [ -s "$HTTP_BODY_FILE" ]; then
+            cat "$HTTP_BODY_FILE"
+            http_temp_cleanup
+            HTTP_CLIENT="$client_name"
+            return "$status"
+        fi
+
+        # A POST is retried through another executable only when this client
+        # rejected the command-line options before making a request. DNS, TLS,
+        # connect and timeout failures are not safe to replay: the server may
+        # already have processed the request even though no response arrived.
+        if ! http_option_error; then
+            log "HTTP request failed without a safe fallback: $HTTP_CLIENT_ERROR"
+            http_temp_cleanup
+            HTTP_CLIENT="$client_name"
+            return "$status"
+        fi
+    done
+    http_temp_cleanup
+    log "no HTTP client could send the request: $HTTP_CLIENT_ERROR"
+    if command -v apk >/dev/null 2>&1; then
+        log "fix this device: apk add curl ca-certificates"
+    elif command -v opkg >/dev/null 2>&1; then
+        log "fix this device: opkg install curl ca-bundle ca-certificates"
     else
-        log "curl or an HTTP client with --header and --post-data support is required"
-        return 127
+        log "fix this device: install curl, uclient-fetch or a wget with --header/--post-data"
     fi
+    return 127
 }
+# --- http client section (end) ---
 
 http_post_json() {
     request_name="$1"
@@ -203,8 +327,11 @@ install_server_host_key() {
     temporary="$KNOWN_HOSTS.tmp.$$"
     if [ -f "$KNOWN_HOSTS" ]; then
         # Dropbear indexes known hosts by hostname even on a non-standard port.
-        grep -vF "$SSH_HOST " "$KNOWN_HOSTS" | \
-            grep -vF "[$SSH_HOST]:$SSH_SERVER_PORT " >"$temporary" || true
+        # The host field starts the line, so the match has to be anchored: an
+        # unanchored substring test would also drop "old$SSH_HOST ...".
+        awk -v plain="$SSH_HOST " -v bracket="[$SSH_HOST]:$SSH_SERVER_PORT " '
+            index($0, plain) != 1 && index($0, bracket) != 1
+        ' "$KNOWN_HOSTS" >"$temporary" || true
     else
         : >"$temporary"
     fi

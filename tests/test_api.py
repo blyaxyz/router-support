@@ -168,6 +168,65 @@ def test_heartbeat_announces_migration_endpoint(tmp_path: Path):
     assert heartbeat.json()["ssh_host_key"].startswith("ssh-ed25519 ")
 
 
+def test_delete_router_stops_a_session_started_while_the_agent_is_disconnected(
+    tmp_path: Path, monkeypatch
+):
+    """A session started mid-delete must not survive as an untracked forward.
+
+    The router row disappears through ON DELETE CASCADE, so a session created
+    between the first lookup and the delete would lose its row while its ssh
+    process keeps holding the local ports.
+    """
+    (tmp_path / "support_key.pub").write_text("ssh-ed25519 " + "C" * 48)
+    app = create_app(settings(tmp_path))
+    headers = {"Authorization": "Bearer engineer-test-token"}
+    stopped: list[int] = []
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        registration = client.post(
+            "/api/routers/register",
+            headers={"Authorization": "Bearer bootstrap-test-token"},
+            json={"uuid": UUID, "hostname": "router-1", "public_key": PUBLIC_KEY},
+        )
+        assert registration.status_code == 200
+
+        session_manager = app.state.session_manager
+        monkeypatch.setattr(
+            session_manager,
+            "stop",
+            lambda session_id: stopped.append(session_id),
+        )
+
+        def steal_the_slot(router_uuid: str, ssh_port: int, host_key: str) -> bool:
+            with app.state.database.connect() as connection:
+                router_id = connection.execute(
+                    "SELECT id FROM routers WHERE uuid = ?", (router_uuid,)
+                ).fetchone()["id"]
+                connection.execute(
+                    """INSERT INTO support_sessions
+                       (router_id, started_at, expires_at, status, token_digest,
+                        web_port, v2raya_port, nfqws2_port)
+                       VALUES (?, 'now', 'later', 'active', 'digest', 31001, 31002, 31003)""",
+                    (router_id,),
+                )
+            return False
+
+        monkeypatch.setattr(
+            session_manager,
+            "disconnect_router_agent",
+            steal_the_slot,
+        )
+
+        deleted = client.delete(f"/api/routers/{UUID}", headers=headers)
+
+        assert deleted.status_code == 200
+        assert stopped, "the session started during the delete must be stopped"
+        with app.state.database.connect() as connection:
+            active = connection.execute(
+                "SELECT count(*) AS n FROM support_sessions WHERE status = 'active'"
+            ).fetchone()["n"]
+        assert active == 0
+
+
 def test_notes_and_delete_router_connection(tmp_path: Path):
     (tmp_path / "support_key.pub").write_text("ssh-ed25519 " + "C" * 48)
     app = create_app(settings(tmp_path))

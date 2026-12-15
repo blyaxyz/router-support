@@ -7,55 +7,49 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header>
-    <div>
-      <p class="eyebrow">Центр управления</p>
-      <h1>Router Support</h1>
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+  <header class="hero">
+    <div class="brand-block">
+      <div class="brand-mark" aria-hidden="true"><span></span></div>
+      <div>
+        <p class="eyebrow">Центр управления сетью</p>
+        <h1>Router <span>Support</span></h1>
+        <p class="hero-copy">Удалённая диагностика и обслуживание OpenWrt в одном защищённом пространстве.</p>
+      </div>
     </div>
-    <div class="connection-token" aria-live="polite">
+    <div class="connection-token glass-panel" aria-live="polite">
+      <div class="panel-kicker"><span class="live-dot"></span>Сервер готов к подключениям</div>
       <div class="connection-row">
-        <script>
-        async function doCopyOnlyIp() {
-  const element = document.getElementById('server-address');
-  if (!element) return;
-
-  await navigator.clipboard.writeText(
-    element.dataset.host || element.innerText.trim()
-  );
-}
-
-async function doCopyToken() {
-  const element = document.getElementById('connection-token');
-  if (!element) return;
-
-  await navigator.clipboard.writeText(element.innerText.trim());
-}
-        </script>
-        <span>Сервер SSH</span>
-        <code id="server-address" onclick="doCopyOnlyIp()" style="cursor: pointer;" title="Скопировать SSH host">Загрузка…</code>
+        <span class="connection-label">Сервер SSH</span>
+        <code id="server-address">Загрузка…</code>
+        <button id="copy-server-address" class="icon-button secondary" type="button" title="Скопировать адрес" aria-label="Скопировать адрес сервера">⧉</button>
       </div>
       <div class="connection-row">
-        <span>Токен подключения</span>
-        <code id="connection-token" onclick="doCopyToken()" style="cursor: pointer;">Загрузка…</code>
-        <button id="copy-connection-token" class="secondary" type="button" disabled>Скопировать</button>
+        <span class="connection-label">Токен подключения</span>
+        <code id="connection-token">Загрузка…</code>
+        <button id="copy-connection-token" class="icon-button secondary" type="button" disabled title="Скопировать токен" aria-label="Скопировать токен">⧉</button>
       </div>
-      <button id="copy-install-command" class="secondary" type="button" disabled>Копировать команду установки OpenWrt</button>
-      <button id="open-logs" class="secondary" type="button">Журнал подключений</button>
+      <div class="header-actions">
+        <button id="copy-install-command" type="button" disabled>Установить OpenWrt</button>
+        <button id="open-logs" class="secondary" type="button">Журнал</button>
+        <button id="logout" class="secondary subtle" type="button">Выйти</button>
+      </div>
     </div>
   </header>
   <main>
     <section class="summary" aria-label="Сводка">
-      <article><span id="total">—</span><small>Всего устройств</small></article>
-      <article><span id="online">—</span><small>Онлайн</small></article>
-      <article><span id="degraded">—</span><small>Без SSH-туннеля</small></article>
-      <article><span id="offline">—</span><small>Офлайн</small></article>
+      <article class="metric metric-total"><div class="metric-icon">⌁</div><div><span id="total">—</span><small>Всего устройств</small></div></article>
+      <article class="metric metric-online"><div class="metric-icon">●</div><div><span id="online">—</span><small>Онлайн</small></div></article>
+      <article class="metric metric-degraded"><div class="metric-icon">◒</div><div><span id="degraded">—</span><small>Без SSH-туннеля</small></div></article>
+      <article class="metric metric-offline"><div class="metric-icon">○</div><div><span id="offline">—</span><small>Офлайн</small></div></article>
     </section>
-    <section class="toolbar">
-      <input id="search" type="search" placeholder="UUID, имя или модель">
-      <button id="refresh">Обновить</button>
+    <section class="toolbar glass-panel">
+      <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Поиск по UUID, имени, IP или модели"></label>
+      <button id="refresh" class="secondary">↻&nbsp; Обновить</button>
     </section>
     <p id="message" class="message" role="status"></p>
-    <section id="pending-panel" class="pending-panel" hidden>
+    <section id="pending-panel" class="pending-panel glass-panel" hidden>
       <div class="pending-heading">
         <div><p class="eyebrow">Карантин</p><h2>Ожидающие подключения</h2></div>
         <span id="pending-count" class="status degraded">0</span>
@@ -71,7 +65,7 @@ async function doCopyToken() {
         <div><div class="title-line"><h2></h2><button class="rename" title="Изменить hostname">✎</button></div><p class="model"></p></div>
         <span class="status"></span>
       </div>
-      <dl>
+      <dl class="device-meta">
         <div><dt>UUID</dt><dd class="uuid"></dd></div>
         <div><dt>OpenWrt</dt><dd class="firmware"></dd></div>
         <div><dt>MAC</dt><dd class="mac"></dd></div>
@@ -81,7 +75,7 @@ async function doCopyToken() {
         <div><dt>Reverse SSH</dt><dd><span class="port"></span><br><span class="tunnel"></span></dd></div>
         <div><dt>Heartbeat</dt><dd class="seen"></dd></div>
       </dl>
-      <label class="notes-label">Заметки
+      <label class="notes-label"><span>Заметки</span>
         <textarea class="notes" maxlength="2000" rows="3" placeholder="Адрес установки, контакт, особенности…"></textarea>
       </label>
       <div class="device-actions">
@@ -90,7 +84,7 @@ async function doCopyToken() {
       </div>
       <p class="session-notice"></p>
       <div class="support-links"></div>
-      <button class="support-button">Начать поддержку</button>
+      <button class="support-button">Начать поддержку <span aria-hidden="true">→</span></button>
     </article>
   </template>
   <dialog id="terminal-dialog">

@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS support_sessions (
 CREATE INDEX IF NOT EXISTS idx_support_sessions_router_status
 ON support_sessions(router_id, status);
 
+-- The support proxy resolves a session by its token on every request for a
+-- service page (one per asset), so it needs the active-and-unexpired rows
+-- without scanning the whole, never-pruned sessions table.
+CREATE INDEX IF NOT EXISTS idx_support_sessions_status_expires
+ON support_sessions(status, expires_at);
+
 CREATE TABLE IF NOT EXISTS event_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,

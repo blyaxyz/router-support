@@ -157,31 +157,76 @@ for command_name in dropbearkey jsonfilter; do
     }
 done
 
+# Vendor firmware may hide POST options from --help. Probe option parsing
+# against a closed loopback port instead: a connection error means the options
+# were accepted, while an option/usage error means the binary cannot register.
+http_client_candidates() {
+    for client_name in curl uclient-fetch wget; do
+        if command -v "$client_name" >/dev/null 2>&1; then
+            printf '%s ' "$client_name"
+        fi
+    done
+    # Always succeed: a missing last candidate would otherwise abort the
+    # installer under "set -e" on routers that have only one HTTP client.
+    return 0
+}
+
 http_client_supports_post() {
-    client_name="$1"
-    client_help="$($client_name --help 2>&1 || true)"
-    printf '%s' "$client_help" | grep -q -- '--header' &&
-        printf '%s' "$client_help" | grep -q -- '--post-data'
+    probe_client="$1"
+    [ "$probe_client" = "curl" ] && return 0
+    probe_error="${TMPDIR:-/tmp}/router-support-http-probe.$$.error"
+    case "$probe_client" in
+        uclient-fetch)
+            uclient-fetch -q -O /dev/null \
+                --header="Content-Type: application/json" \
+                --header="Authorization: Bearer probe" \
+                --post-data='{}' http://127.0.0.1:1 \
+                >/dev/null 2>"$probe_error" || true
+            ;;
+        wget)
+            wget -q -O /dev/null \
+                --header="Content-Type: application/json" \
+                --header="Authorization: Bearer probe" \
+                --post-data='{}' http://127.0.0.1:1 \
+                >/dev/null 2>"$probe_error" || true
+            ;;
+        *) return 1 ;;
+    esac
+    if grep -Eiq \
+        'unrecognized option|unknown option|invalid option|illegal option|unsupported option|usage:' \
+        "$probe_error"; then
+        rm -f "$probe_error"
+        return 1
+    fi
+    rm -f "$probe_error"
+    return 0
 }
 
 ensure_http_post_client() {
-    command -v curl >/dev/null 2>&1 && return 0
-    if command -v uclient-fetch >/dev/null 2>&1 &&
-       http_client_supports_post uclient-fetch; then
-        return 0
-    fi
-    if command -v wget >/dev/null 2>&1 && http_client_supports_post wget; then
+    available="$(http_client_candidates)"
+    capable=""
+    for candidate in $available; do
+        if http_client_supports_post "$candidate"; then
+            capable="${capable}${capable:+ }$candidate"
+        else
+            echo "[http] $candidate cannot send authenticated POST requests." >&2
+        fi
+    done
+    if [ -n "$capable" ]; then
+        echo "[http] POST-capable HTTP clients: $capable" >&2
         return 0
     fi
 
-    echo "[http] Legacy HTTP client detected; installing curl for authenticated requests..." >&2
+    echo "[http] No POST-capable HTTP client found; installing curl..." >&2
     if command -v apk >/dev/null 2>&1; then
         apk add curl >/dev/null
     elif command -v opkg >/dev/null 2>&1; then
         opkg update >/dev/null
         opkg install curl >/dev/null
     else
-        echo "No HTTP client with POST/header support and no apk/opkg package manager found." >&2
+        echo "This device has neither curl, uclient-fetch nor wget, and no" >&2
+        echo "apk/opkg package manager to install one with." >&2
+        echo "Install curl manually, or run the agent on a device that has it." >&2
         exit 1
     fi
     command -v curl >/dev/null 2>&1 || {
@@ -234,11 +279,22 @@ DEVICE_UUID='$(cat "$CONFIG_DIR/uuid")'
 EOF
 chmod 600 "$CONFIG_DIR/config" "$CONFIG_DIR/id_router_support" "$CONFIG_DIR/uuid"
 
-cp "$SOURCE_DIR/files/router-support" /usr/sbin/router-support
-cp "$SOURCE_DIR/files/router-support.init" /etc/init.d/router-support
-cp "$SOURCE_DIR/uninstall.sh" /usr/sbin/router-support-uninstall
-chmod 0755 /usr/sbin/router-support /usr/sbin/router-support-uninstall \
-    /etc/init.d/router-support
+# Replace each file by renaming a freshly written copy into place. A plain cp
+# truncates the destination in place, and a shell executing its own script reads
+# it lazily, so an already running agent would keep reading from an offset that
+# now points at different bytes.
+install_agent_file() {
+    source_file="$1"
+    destination="$2"
+    temporary="$destination.tmp.$$"
+    cp "$source_file" "$temporary"
+    chmod 0755 "$temporary"
+    mv "$temporary" "$destination"
+}
+
+install_agent_file "$SOURCE_DIR/files/router-support" /usr/sbin/router-support
+install_agent_file "$SOURCE_DIR/files/router-support.init" /etc/init.d/router-support
+install_agent_file "$SOURCE_DIR/uninstall.sh" /usr/sbin/router-support-uninstall
 echo "[4/6] Agent files installed." >&2
 
 echo "[5/6] Registering device on the server..." >&2

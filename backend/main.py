@@ -16,7 +16,7 @@ from backend.api.terminal import TerminalTickets, router as terminal_router
 from backend.config import Settings
 from backend.auth import ENGINEER_COOKIE, valid_engineer_cookie
 from backend.database import Database
-from backend.proxy import SupportProxyMiddleware
+from backend.proxy import SupportProxyMiddleware, proxy_http_client
 from backend.services.session_manager import SessionManager
 
 
@@ -24,10 +24,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configured = settings or Settings.from_env()
     database = Database(configured.database_path)
     session_manager = SessionManager(database, configured)
+    # One connection pool for the whole API process; it is closed on shutdown
+    # and shared with the support proxy middleware.
+    support_proxy_client = proxy_http_client()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         database.initialize()
+        session_manager.reap_orphan_support_processes()
         session_manager.mark_interrupted_sessions()
         session_manager.monitor_router_connections()
         async def cleanup_sessions():
@@ -45,6 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await cleanup_task
             except asyncio.CancelledError:
                 pass
+            await support_proxy_client.aclose()
 
     app = FastAPI(
         title="Router Support Panel",
@@ -59,6 +64,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_manager = session_manager
     app.state.terminal_tickets = TerminalTickets()
     app.state.login_attempt_limiter = LoginAttemptLimiter()
+    app.state.support_login_attempt_limiter = LoginAttemptLimiter()
+    app.state.support_proxy_client = support_proxy_client
     app.include_router(auth_router)
     app.include_router(logs_router)
     app.include_router(routers_router)
@@ -68,6 +75,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         SupportProxyMiddleware,
         database=database,
         settings=configured,
+        client=support_proxy_client,
+        login_limiter=app.state.support_login_attempt_limiter,
     )
     app.add_middleware(PanelAccessMiddleware, settings=configured)
 

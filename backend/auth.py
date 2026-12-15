@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import secrets
 import time
 from typing import Annotated
 
 from fastapi import Header, HTTPException, Request, status
 
 from backend.config import Settings
+from backend.security import secrets_match
 
 
 ENGINEER_COOKIE = "router_support_engineer"
@@ -37,9 +37,7 @@ def valid_engineer_cookie(value: str | None, settings: Settings) -> bool:
         return False
     if expires_at < int(time.time()):
         return False
-    return secrets.compare_digest(
-        supplied_signature, _signature(expires_at, settings)
-    )
+    return secrets_match(supplied_signature, _signature(expires_at, settings))
 
 
 def engineer_authorized(
@@ -48,7 +46,7 @@ def engineer_authorized(
     settings = request.app.state.settings
     if authorization and authorization.startswith("Bearer "):
         token = authorization.removeprefix("Bearer ").strip()
-        if secrets.compare_digest(token, settings.engineer_token):
+        if secrets_match(token, settings.engineer_token):
             return True
     return valid_engineer_cookie(request.cookies.get(ENGINEER_COOKIE), settings)
 

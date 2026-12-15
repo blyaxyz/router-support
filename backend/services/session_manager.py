@@ -31,6 +31,9 @@ class SessionManager:
         self.terminal_processes: dict[int, set] = {}
         self.router_states: dict[str, str] = {}
         self.known_hosts = settings.support_private_key.parent / "router_known_hosts"
+        # Linux exposes every process command line here; tests point it at a
+        # directory with fake process entries.
+        self.proc_dir = Path("/proc")
 
     @staticmethod
     def tunnel_is_listening(ssh_port: int) -> bool:
@@ -85,6 +88,145 @@ class SessionManager:
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=2)
+
+    @staticmethod
+    def _read_cmdline(proc_dir: Path, pid: int) -> str | None:
+        """Return a process command line, or None when it cannot be verified."""
+        try:
+            raw = (proc_dir / str(pid) / "cmdline").read_bytes()
+        except OSError:
+            return None
+        return raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+
+    @staticmethod
+    def _process_ppid(proc_dir: Path, pid: int) -> int | None:
+        """Return a process parent pid, or None when it cannot be determined."""
+        try:
+            stat = (proc_dir / str(pid) / "stat").read_text()
+        except OSError:
+            return None
+        # The comm field may contain spaces and parentheses, so the reliable
+        # anchor is the last closing bracket; what follows is state, ppid, ...
+        _, _, tail = stat.rpartition(")")
+        fields = tail.split()
+        if len(fields) < 2:
+            return None
+        try:
+            return int(fields[1])
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _is_api_process(cmdline: str | None) -> bool:
+        """Recognise a command line belonging to another running API instance."""
+        if not cmdline:
+            return False
+        return "uvicorn" in cmdline or "backend.main" in cmdline
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def _is_support_ssh_process(self, cmdline: str) -> bool:
+        """Recognise ssh processes started by this API for router support.
+
+        Only the backend passes the support key to ssh, and every support
+        connection targets the router loopback address, so this combination is
+        specific enough to never match an unrelated process.
+        """
+        parts = cmdline.split()
+        if not parts or parts[0].rsplit("/", 1)[-1] != "ssh":
+            return False
+        return str(self.settings.support_private_key) in cmdline and (
+            "root@127.0.0.1" in cmdline
+        )
+
+    def _orphan_support_pids(self) -> list[int]:
+        """List support ssh processes that no longer belong to this API run."""
+        try:
+            entries = list(self.proc_dir.iterdir())
+        except OSError as error:
+            logger.warning(
+                "cannot inspect %s for orphan support processes: %s",
+                self.proc_dir, error,
+            )
+            return []
+        current_pid = os.getpid()
+        found = []
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == current_pid:
+                continue
+            cmdline = self._read_cmdline(self.proc_dir, pid)
+            if not cmdline or not self._is_support_ssh_process(cmdline):
+                continue
+            # Only a process that was reparented is an orphan. A support forward
+            # still owned by a live API instance must survive, otherwise
+            # starting a second instance would break the first one's tunnels.
+            parent_pid = self._process_ppid(self.proc_dir, pid)
+            if parent_pid is None:
+                logger.warning(
+                    "cannot determine the parent of pid=%s; leaving it alone", pid
+                )
+                continue
+            if parent_pid == os.getpid():
+                continue
+            if self._is_api_process(self._read_cmdline(self.proc_dir, parent_pid)):
+                logger.info(
+                    "pid=%s belongs to a running API instance (parent=%s); "
+                    "leaving it alone", pid, parent_pid,
+                )
+                continue
+            found.append(pid)
+        return found
+
+    def reap_orphan_support_processes(self) -> int:
+        """Terminate support ssh processes left behind by a previous API run.
+
+        Support forwards and browser terminals are started in their own process
+        session, so they survive an API restart and keep their local ports
+        bound. Without this cleanup the next support session would fail with
+        "address already in use".
+        """
+        pids = self._orphan_support_pids()
+        if not pids:
+            return 0
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                logger.warning("no permission to terminate pid=%s", pid)
+        deadline = time.monotonic() + 3
+        survivors = list(pids)
+        while survivors and time.monotonic() < deadline:
+            survivors = [pid for pid in survivors if self._pid_alive(pid)]
+            if survivors:
+                time.sleep(0.1)
+        for pid in survivors:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        for pid in pids:
+            logger.info("terminated orphan support ssh process pid=%s", pid)
+            record_event(
+                self.database,
+                "warning",
+                "support_session",
+                "terminated an orphan support ssh process left by a previous "
+                f"API run; pid={pid}",
+            )
+        return len(pids)
 
     def mark_interrupted_sessions(self) -> None:
         now = datetime.now(UTC).replace(microsecond=0).isoformat()
@@ -439,12 +581,16 @@ class SessionManager:
                     f"on 127.0.0.1:{router['ssh_port']}; check the OpenWrt router-support log",
                 )
             active = connection.execute(
-                """SELECT id FROM support_sessions
-                   WHERE router_id = ? AND status = 'active'""",
-                (router["id"],),
+                """SELECT id, router_id FROM support_sessions
+                   WHERE status = 'active' LIMIT 1"""
             ).fetchone()
             if active:
-                raise HTTPException(409, "router already has an active support session")
+                detail = (
+                    "router already has an active support session"
+                    if active["router_id"] == router["id"]
+                    else "another router already has an active support session"
+                )
+                raise HTTPException(409, detail)
             router_id = router["id"]
 
         self._write_known_host(router["ssh_port"], router["router_ssh_host_key"])
@@ -458,13 +604,22 @@ class SessionManager:
             raise HTTPException(503, "support port pool exhausted")
 
         with self.database.connect() as connection:
+            # The slow service probe above runs outside this transaction, so the
+            # active-session check and the insert must be serialised here. The
+            # fixed TLS service hosts share one browser cookie, so allowing two
+            # sessions could silently switch an existing tab to another router.
+            connection.execute("BEGIN IMMEDIATE")
             active = connection.execute(
-                """SELECT id FROM support_sessions
-                   WHERE router_id = ? AND status = 'active'""",
-                (router_id,),
+                """SELECT id, router_id FROM support_sessions
+                   WHERE status = 'active' LIMIT 1"""
             ).fetchone()
             if active:
-                raise HTTPException(409, "router already has an active support session")
+                detail = (
+                    "router already has an active support session"
+                    if active["router_id"] == router_id
+                    else "another router already has an active support session"
+                )
+                raise HTTPException(409, detail)
             for name, remote_port in SERVICE_PORTS.items():
                 connection.execute(
                     """INSERT INTO services (router_id, name, local_port, enabled)

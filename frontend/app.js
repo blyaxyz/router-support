@@ -103,10 +103,14 @@ function render() {
     card.querySelector('.delete-router').addEventListener('click', () => deleteRouter(router));
     const button = card.querySelector('.support-button');
     const session = state.sessions.get(router.uuid);
-    button.disabled = !session && router.status !== 'online';
+    const anotherSessionActive = !session && state.sessions.size > 0;
+    button.disabled = !session && (router.status !== 'online' || anotherSessionActive);
+    if (anotherSessionActive) {
+      button.title = 'Сначала завершите текущую сессию поддержки';
+    }
     button.textContent = session
       ? (session.external ? 'Завершить занятую сессию' : 'Завершить поддержку')
-      : 'Начать поддержку';
+      : 'Начать поддержку →';
     button.addEventListener('click', () => toggleSupport(router.uuid, button));
     if (session) {
       if (session.external) {
@@ -183,10 +187,11 @@ async function deleteRouter(router) {
     state.sessions.delete(router.uuid);
     state.routers = state.routers.filter((item) => item.uuid !== router.uuid);
     render();
+    // The two outcomes must stay distinguishable: only the first one means the
+    // agent itself was told to wipe its identity.
     elements.message.textContent = result.agent_removal === 'requested'
-      ? 'Подключение удалено; команда полного удаления отправлена агенту.'
-      : 'Подключение удалено с сервера. Роутер был офлайн; его следующее обращение появится в карантине.';
-    elements.message.textContent = `Подключение «${router.name}» удалено`;
+      ? `Подключение «${router.name}» удалено; команда полного удаления отправлена агенту.`
+      : `Подключение «${router.name}» удалено с сервера. Роутер был офлайн; его следующее обращение появится в карантине.`;
   } catch (error) {
     elements.message.textContent = error.message;
   }
@@ -306,9 +311,21 @@ function appendTerminalText(output, value) {
   output.scrollTop = output.scrollHeight;
 }
 
+function closeTerminal() {
+  if (!terminalSocket) return;
+  // Detach the handlers first: the dialog is going away, so its output must not
+  // receive a closing message, and an abandoned socket must not keep feeding
+  // the buffer of the next terminal.
+  terminalSocket.onmessage = null;
+  terminalSocket.onclose = null;
+  terminalSocket.close();
+  terminalSocket = null;
+}
+
 async function openTerminal(router) {
   const dialog = document.querySelector('#terminal-dialog');
   const output = document.querySelector('#terminal-output');
+  closeTerminal();
   terminalBuffer = 'Подключение…\n';
   terminalCursor = terminalBuffer.length;
   output.textContent = terminalBuffer;
@@ -456,15 +473,41 @@ async function loadConnectionToken() {
 }
 
 document.querySelector('#refresh').addEventListener('click', loadRouters);
+// The engineer cookie stays valid for twelve hours. Without this handler the
+// panel cannot be handed back on a shared machine: the server exposes
+// /api/auth/logout, but nothing in the interface ever called it.
+document.querySelector('#logout').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/auth/logout', { method: 'POST' });
+    if (!response.ok) throw new Error(`Ошибка выхода: ${response.status}`);
+    location.replace('/login');
+  } catch (error) {
+    elements.message.textContent = error.message;
+    button.disabled = false;
+  }
+});
 document.querySelector('#copy-connection-token').addEventListener('click', async (event) => {
   const button = event.currentTarget;
   try {
     await navigator.clipboard.writeText(document.querySelector('#connection-token').textContent);
-    button.textContent = 'Скопировано';
+    button.textContent = '✓';
   } catch (error) {
-    button.textContent = 'Не удалось';
+    button.textContent = '×';
   }
-  setTimeout(() => { button.textContent = 'Копировать'; }, 1500);
+  setTimeout(() => { button.textContent = '⧉'; }, 1500);
+});
+document.querySelector('#copy-server-address').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const server = document.querySelector('#server-address');
+  try {
+    await navigator.clipboard.writeText(server.dataset.host || server.textContent.trim());
+    button.textContent = '✓';
+  } catch (error) {
+    button.textContent = '×';
+  }
+  setTimeout(() => { button.textContent = '⧉'; }, 1500);
 });
 document.querySelector('#copy-install-command').addEventListener('click', async (event) => {
   const button = event.currentTarget;
@@ -474,13 +517,14 @@ document.querySelector('#copy-install-command').addEventListener('click', async 
   } catch (error) {
     button.textContent = 'Не удалось скопировать';
   }
-  setTimeout(() => { button.textContent = 'Копировать команду установки OpenWrt'; }, 1500);
+  setTimeout(() => { button.textContent = 'Установить OpenWrt'; }, 1500);
 });
 document.querySelector('#terminal-close').addEventListener('click', () => {
-  if (terminalSocket) terminalSocket.close();
-  terminalSocket = null;
   document.querySelector('#terminal-dialog').close();
 });
+// The dialog also closes on Escape and on a backdrop click, which never reach
+// the button handler; listening for the dialog event covers every path.
+document.querySelector('#terminal-dialog').addEventListener('close', closeTerminal);
 document.querySelector('#terminal-output').addEventListener('keydown', (event) => {
   if (!terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
   const special = {

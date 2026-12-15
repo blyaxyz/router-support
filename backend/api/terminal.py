@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import secrets
 import signal
@@ -13,6 +14,8 @@ from backend.event_log import record_event
 from backend.schemas import TerminalTicketResponse
 
 router = APIRouter(tags=["terminal"])
+
+logger = logging.getLogger("uvicorn.error")
 
 
 class TerminalTickets:
@@ -95,21 +98,34 @@ async def terminal_socket(websocket: WebSocket, ticket: str):
             await websocket.send_text(data.decode("utf-8", errors="replace"))
 
     async def browser_to_ssh():
+        # receive() rather than receive_text(): a disconnect arrives as a
+        # message instead of raising, and binary frames stay usable.
         while True:
-            data = await websocket.receive_text()
-            process.stdin.write(data.encode())
-            await process.stdin.drain()
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            payload = message.get("text")
+            if payload is None:
+                payload = message.get("bytes")
+            if payload:
+                process.stdin.write(payload)
+                await process.stdin.drain()
 
     tasks = [asyncio.create_task(ssh_to_browser()), asyncio.create_task(browser_to_ssh())]
     try:
+        # asyncio.wait() never re-raises: without inspecting the finished tasks
+        # a broken stream would disappear into "exception was never retrieved".
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            error = task.exception()
+            if error is not None and not isinstance(error, WebSocketDisconnect):
+                logger.warning("browser SSH terminal stream failed: %s", error)
         for task in pending:
             task.cancel()
-    except WebSocketDisconnect:
-        pass
     finally:
         for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if process.returncode is None:
             try:
                 os.killpg(process.pid, signal.SIGTERM)

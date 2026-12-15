@@ -12,11 +12,22 @@ SOURCE_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
     exit 1
 }
 
-cp "$SOURCE_DIR/files/router-support" /usr/sbin/router-support
-cp "$SOURCE_DIR/files/router-support.init" /etc/init.d/router-support
-cp "$SOURCE_DIR/uninstall.sh" /usr/sbin/router-support-uninstall
-chmod 0755 /usr/sbin/router-support /usr/sbin/router-support-uninstall \
-    /etc/init.d/router-support
+# The agent may be running right now, and a shell executing its own script
+# reads that script lazily. Copying over the destination would truncate the file
+# under the running daemon, so every file is written beside it and renamed into
+# place; the rename swaps the inode and leaves the running instance intact.
+install_agent_file() {
+    source_file="$1"
+    destination="$2"
+    temporary="$destination.tmp.$$"
+    cp "$source_file" "$temporary"
+    chmod 0755 "$temporary"
+    mv "$temporary" "$destination"
+}
+
+install_agent_file "$SOURCE_DIR/files/router-support" /usr/sbin/router-support
+install_agent_file "$SOURCE_DIR/files/router-support.init" /etc/init.d/router-support
+install_agent_file "$SOURCE_DIR/uninstall.sh" /usr/sbin/router-support-uninstall
 
 /etc/init.d/router-support enable
 /etc/init.d/router-support restart

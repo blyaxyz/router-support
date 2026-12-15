@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import secrets
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address
@@ -33,7 +32,12 @@ from backend.schemas import (
     RouterNotesRequest,
     RouterResponse,
 )
-from backend.security import new_device_token, token_digest, tokens_match
+from backend.security import (
+    new_device_token,
+    secrets_match,
+    token_digest,
+    tokens_match,
+)
 
 router = APIRouter(prefix="/api/routers", tags=["routers"])
 logger = logging.getLogger("uvicorn.error")
@@ -72,10 +76,10 @@ def _record_unknown_connection(
             "SELECT * FROM pending_connections WHERE uuid = ?", (uuid,)
         ).fetchone()
         if existing and existing["trusted"]:
-            same_token = secrets.compare_digest(
+            same_token = secrets_match(
                 presented_digest, existing["token_digest"]
             )
-            same_key = not payload.public_key or secrets.compare_digest(
+            same_key = not payload.public_key or secrets_match(
                 payload.public_key, existing["public_key"]
             )
             if not (same_token and same_key):
@@ -163,7 +167,7 @@ def _record_unknown_connection(
 @router.post("/register", response_model=RegisterResponse, status_code=200)
 def register(payload: RegisterRequest, request: Request, token: str = Depends(_bearer)):
     settings = request.app.state.settings
-    if not secrets.compare_digest(token, settings.bootstrap_token):
+    if not secrets_match(token, settings.bootstrap_token):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid bootstrap token")
 
     database = request.app.state.database
@@ -194,13 +198,13 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
                 matched_by_mac = True
         was_existing = bool(existing)
         if existing:
-            key_matches = secrets.compare_digest(
+            key_matches = secrets_match(
                 existing["public_key"], payload.public_key
             )
             mac_matches = bool(
                 payload.mac_address
                 and existing["mac_address"]
-                and secrets.compare_digest(
+                and secrets_match(
                     existing["mac_address"].upper(), payload.mac_address.upper()
                 )
             )
@@ -463,7 +467,13 @@ def accept_pending_connection(connection_id: int, request: Request):
         used = {
             row[0] for row in connection.execute("SELECT ssh_port FROM routers").fetchall()
         }
+        # The preferred port is stored from a previous registration, so it is
+        # only honoured while it still lies inside the configured pool.
         preferred = pending["preferred_ssh_port"]
+        if preferred and not (
+            settings.reverse_port_start <= preferred <= settings.reverse_port_end
+        ):
+            preferred = None
         reverse_port = preferred if preferred and preferred not in used else next(
             (
                 port for port in range(
@@ -577,6 +587,9 @@ def delete_router(router_uuid: str, request: Request):
         router_uuid, row["ssh_port"], row["router_ssh_host_key"]
     )
     with database.connect() as connection:
+        # Serialise the whole revoke-and-delete step: sqlite3 opens an implicit
+        # transaction on the first statement below, so this has to come first.
+        connection.execute("BEGIN IMMEDIATE")
         now = _now().isoformat()
         connection.execute(
             """INSERT INTO pending_connections
@@ -604,11 +617,28 @@ def delete_router(router_uuid: str, request: Request):
                 row["notes"], row["public_ip"], row["agent_protocol"], now, now,
             ),
         )
+        # Stopping support takes seconds, so a session can be started while the
+        # agent is being disconnected. Its row would vanish through
+        # ON DELETE CASCADE and the ssh forward would keep running with no row
+        # left to stop it, so the last check and the delete share this
+        # transaction.
+        leftover_sessions = [
+            session["id"]
+            for session in connection.execute(
+                """SELECT id FROM support_sessions
+                   WHERE router_id = ? AND status = 'active'""",
+                (row["id"],),
+            ).fetchall()
+        ]
         connection.execute("DELETE FROM routers WHERE id = ?", (row["id"],))
         sync_authorized_keys(
             request.app.state.settings.authorized_keys_file,
             _all_key_rows(connection),
         )
+    # Process cleanup happens after the commit so the write lock is not held
+    # while signals are delivered; stop() works from in-memory state.
+    for session_id in leftover_sessions:
+        request.app.state.session_manager.stop(session_id)
     logger.info(
         "router connection deleted router_uuid=%s router_id=%s reverse_port=%s",
         router_uuid,

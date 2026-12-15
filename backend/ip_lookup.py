@@ -54,7 +54,17 @@ def enrich_router_ip(database, router_id: int, public_ip: str, endpoint: str) ->
             values["ip_country"],
             values["ip_isp"],
         )
-    except (HTTPError, URLError, OSError, ValueError, TypeError, KeyError) as error:
+    except (
+        HTTPError,
+        URLError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        # A well-formed JSON object whose "connection" field is not an object
+        # raises AttributeError rather than any of the above.
+        AttributeError,
+    ) as error:
         logger.warning(
             "router IP information lookup failed router_id=%s public_ip=%s error=%s",
             router_id,
