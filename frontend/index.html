@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>Router Support Panel</title>
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/styles.css">
@@ -99,31 +99,42 @@
     <article class="router-card">
       <div class="card-heading">
         <div><div class="title-line"><h2></h2><button class="rename" title="Изменить hostname">✎</button></div><p class="model"></p></div>
-        <span class="status"></span>
+        <button type="button" class="status connection-status"></button>
       </div>
+      <div class="agent-panel">
+        <div><small>Router Support</small><strong class="agent-version"></strong></div>
+        <div class="agent-offer"><span class="agent-state"></span><button class="agent-update" hidden></button></div>
+      </div>
+      <dl class="quick-metrics"></dl>
       <dl class="device-meta">
-        <div><dt>UUID</dt><dd class="uuid"></dd></div>
-        <div><dt>OpenWrt</dt><dd class="firmware"></dd></div>
-        <div><dt>Агент</dt><dd><span class="agent-version"></span> <button class="agent-update secondary" hidden></button></dd></div>
-        <div><dt>MAC</dt><dd class="mac"></dd></div>
         <div><dt>Внешний IP</dt><dd class="public-ip"></dd></div>
-        <div><dt>Откуда</dt><dd class="ip-location"></dd></div>
         <div><dt>Провайдер</dt><dd class="ip-isp"></dd></div>
-        <div><dt>Reverse SSH</dt><dd><span class="port"></span><br><span class="tunnel"></span></dd></div>
-        <div><dt>Heartbeat</dt><dd class="seen"></dd></div>
+        <div><dt>OpenWrt</dt><dd class="firmware"></dd></div>
+        <div><dt>Последний ответ</dt><dd class="seen"></dd></div>
       </dl>
-      <button class="details secondary">Мониторинг и обслуживание</button>
-      <div class="availability"><button class="history secondary">История связи</button><span></span></div>
-      <label class="notes-label"><span>Заметки</span>
-        <textarea class="notes" maxlength="2000" rows="3" placeholder="Адрес установки, контакт, особенности…"></textarea>
-      </label>
-      <div class="device-actions">
-        <button class="save-notes secondary" type="button">Сохранить заметки</button>
-        <button class="delete-router danger" type="button">Удалить подключение</button>
-      </div>
+      <div class="availability"><button class="history secondary">История связи</button><button class="router-journal secondary" hidden>Журнал</button><span></span></div>
       <p class="session-notice"></p>
       <div class="support-links"></div>
-      <button class="support-button">Начать поддержку <span aria-hidden="true">→</span></button>
+      <div class="primary-actions">
+        <button class="support-button">Начать поддержку</button>
+        <button class="details secondary">Мониторинг</button>
+      </div>
+      <details class="device-extra">
+        <summary>Сеть и заметки</summary>
+        <dl class="device-meta">
+          <div><dt>Регион</dt><dd class="ip-location"></dd></div>
+          <div><dt>Reverse SSH</dt><dd><span class="port"></span><br><span class="tunnel"></span></dd></div>
+          <div><dt>MAC</dt><dd class="mac"></dd></div>
+          <div><dt>UUID</dt><dd class="uuid"></dd></div>
+        </dl>
+        <label class="notes-label"><span>Заметки</span>
+          <textarea class="notes" maxlength="2000" rows="3" placeholder="Адрес установки, контакт, особенности…"></textarea>
+        </label>
+        <div class="device-actions">
+          <button class="save-notes secondary" type="button">Сохранить заметки</button>
+          <button class="delete-router danger" type="button">Удалить подключение</button>
+        </div>
+      </details>
     </article>
   </template>
   <dialog id="updates-dialog" class="detail">
@@ -137,6 +148,8 @@
   </dialog>
   <dialog id="history-dialog" class="detail">
     <form method="dialog" class="terminal-heading"><strong></strong><button class="secondary">Закрыть</button></form>
+    <section id="connection-info"></section>
+    <button class="secondary" id="history-journal" hidden>События устройства</button>
     <div id="history-list"></div>
   </dialog>
   <dialog id="scp-dialog" class="detail">
@@ -154,34 +167,78 @@
       <output id="scp-result"></output>
     </form>
   </dialog>
-  <dialog id="terminal-dialog">
+  <dialog id="terminal-dialog" aria-labelledby="terminal-name">
     <div class="terminal-heading">
-      <strong>SSH · <span id="terminal-name"></span></strong>
+      <div class="terminal-identity"><strong><span class="ssh-logo">SSH</span><span id="terminal-name"></span></strong>
+        <span id="term-status" role="status"></span></div>
+      <div class="term-tools">
       <button class="secondary" id="term-add">+ Вкладка</button>
-      <button class="secondary" id="term-less">A−</button>
-      <button class="secondary" id="term-more">A+</button>
-      <button class="secondary" id="term-max">⛶</button>
+      <button class="secondary" id="term-less" title="Уменьшить шрифт">A−</button>
+      <button class="secondary" id="term-more" title="Увеличить шрифт">A+</button>
+      <button class="secondary" id="term-max" title="Развернуть или свернуть окно" aria-pressed="false">⛶</button>
       <button class="secondary" id="terminal-scp">Файлы</button>
-      <button id="terminal-close" class="secondary">Закрыть</button>
+      <button id="terminal-close" class="secondary">Закрыть</button></div>
     </div>
     <div id="tabs"></div><div id="terminal-output"></div>
-    <div id="keys"></div>
+    <div class="term-footer"><div id="keys"></div><output id="term-size"></output></div>
   </dialog>
-  <dialog id="logs-dialog">
-    <div class="terminal-heading">
-      <strong>Журнал подключений и поддержки</strong>
-      <div class="dialog-actions">
-        <button id="refresh-logs" class="secondary" type="button">Обновить</button>
-        <button id="logs-close" class="secondary" type="button">Закрыть</button>
-      </div>
+  <dialog id="logs-dialog" aria-labelledby="journal-title">
+    <div class="journal-head">
+      <strong id="journal-title">Журнал событий</strong>
+      <button id="refresh-logs" class="secondary">Обновить</button>
+      <button id="logs-close" class="secondary">Закрыть</button>
     </div>
-    <pre id="logs-output" aria-live="polite">Загрузка…</pre>
+    <div id="journal-scroll">
+      <form id="journal-form">
+        <input id="journal-query" type="search" maxlength="160" placeholder="Найти сообщение, IP, UUID или имя" aria-label="Поиск событий">
+        <select id="journal-device" aria-label="Устройство"></select>
+        <select id="journal-category" aria-label="Категория"></select>
+        <select id="journal-period" aria-label="Период">
+          <option value="">Всё время</option><option value="1">За час</option>
+          <option value="24">За сутки</option><option value="168">За неделю</option>
+          <option value="custom">Выбрать даты</option>
+        </select>
+        <div id="journal-dates" hidden>
+          <label>С <input type="datetime-local" id="journal-start"></label>
+          <label>По <input type="datetime-local" id="journal-end"></label>
+        </div>
+        <details id="journal-extra">
+          <summary>Ещё фильтры</summary>
+          <label>Номер сессии <input type="number" id="journal-session" min="1" max="9007199254740991" placeholder="Любая"></label>
+          <select id="journal-cause" aria-label="Причина сбоя SSH">
+            <option value="">Все причины SSH</option>
+            <option value="forward">Проброс порта</option><option value="unconfirmed">Порт не появился</option>
+            <option value="network">Нет маршрута</option><option value="dns">DNS</option>
+            <option value="timeout">Таймаут</option><option value="closed">Обрыв соединения</option>
+            <option value="refused">Отказ соединения</option><option value="auth">Аутентификация</option>
+            <option value="host_key">Ключ сервера</option><option value="options">Параметры SSH</option>
+            <option value="unknown">Ошибка не распознана</option><option value="none">Нет кода ошибки</option>
+          </select>
+          <select id="journal-order" aria-label="Порядок событий">
+            <option value="desc">Сначала новые</option><option value="asc">Сначала старые</option>
+          </select>
+        </details>
+        <button id="journal-reset" class="secondary" type="button">Сбросить</button>
+      </form>
+      <div id="journal-levels" aria-label="Уровень события"></div>
+      <div id="journal-context" hidden><button class="secondary" id="journal-back">← К результатам</button><span></span></div>
+      <div id="journal-results"></div>
+    </div>
+    <div class="journal-footer">
+      <span role="status" id="journal-count"></span>
+      <button id="journal-top" class="secondary" hidden>↑ К фильтрам</button>
+      <button id="journal-new" hidden></button>
+      <button class="secondary" id="journal-export" title="Скачать все найденные события в JSON">Скачать JSON</button>
+      <button class="secondary" id="journal-prev">Назад</button>
+      <button class="secondary" id="journal-next">Далее</button>
+    </div>
   </dialog>
   <script src="/vendor/xterm.js" defer></script>
   <script src="/vendor/addon-fit.js" defer></script>
   <script src="/support.js" defer></script>
   <script src="/updates.js" defer></script>
   <script src="/workspace.js" defer></script>
+  <script src="/journal.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

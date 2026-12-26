@@ -1,5 +1,6 @@
 """Sample connection states and retain the latest 100 transitions per router."""
 
+import json
 from datetime import UTC, datetime, timedelta
 
 from backend.event_log import record_events
@@ -18,27 +19,64 @@ def classify(last_seen, threshold, connected):
     return "online" if connected else "degraded"
 
 
+def tunnel_signature(item):
+    phase = item.get("phase")
+    if phase in ("running", "waiting"):
+        phase = "client"
+    return phase, item.get("reason"), item.get("port")
+
+
 def monitor(manager):
     now = datetime.now(UTC).replace(microsecond=0)
     threshold = now - timedelta(seconds=manager.settings.heartbeat_timeout_seconds)
     with manager.database.connect() as db:
         rows = db.execute(
-            "SELECT r.id, r.uuid, r.name, r.ssh_port, r.last_seen, a.status FROM routers r "
+            "SELECT r.id, r.uuid, r.name, r.ssh_port, r.last_seen, r.tunnel_diag, a.id AS event_id, a.tunnel_diag AS recorded, a.status FROM routers r "
             + LATEST
         ).fetchall()
+    tunnel_events = []
     changes = []
+    details = []
     for row in rows:
         status = classify(row["last_seen"], threshold, manager.tunnel_is_listening(row["ssh_port"]))
+        if status == "degraded" and row["tunnel_diag"] and row["tunnel_diag"] != row["recorded"]:
+            report = json.loads(row["tunnel_diag"])
+            previous = json.loads(row["recorded"] or "{}")
+            # A retry counter alone is not a new problem.
+            if tunnel_signature(report) != tunnel_signature(previous) or report[
+                "restarts"
+            ] > previous.get("restarts", 0):
+                tunnel_events.append(
+                    (
+                        "warning",
+                        "ssh_tunnel",
+                        f"phase={report['phase']}, reason={report['reason']}, port={report['port']}, "
+                        f"expected={row['ssh_port']}, attempts={report['attempts']}, restarts={report['restarts']}",
+                        row["uuid"],
+                    )
+                )
         if status != row["status"]:
             changes.append((row, status))
-    if not changes:
+        elif status == "degraded" and row["tunnel_diag"] and row["tunnel_diag"] != row["recorded"]:
+            details.append((row["tunnel_diag"], row["event_id"], row["id"]))
+    if not changes and not details:
         return
     with manager.database.connect() as db:
+        # A specific SSH error may arrive after the initial loss of the listener.
+        db.executemany(
+            "UPDATE availability SET tunnel_diag=? WHERE id=? AND router_id=? AND status='degraded'",
+            details,
+        )
         for row, status in changes:
             db.execute(
-                """INSERT INTO availability(router_id, status, observed_at)
-                   SELECT id, ?, ? FROM routers WHERE id=?""",
-                (status, now.isoformat(), row["id"]),
+                """INSERT INTO availability(router_id, status, observed_at, tunnel_diag)
+                   SELECT id, ?, ?, ? FROM routers WHERE id=?""",
+                (
+                    status,
+                    now.isoformat(),
+                    row["tunnel_diag"] if status == "degraded" else None,
+                    row["id"],
+                ),
             )
             db.execute(
                 """DELETE FROM availability WHERE router_id=? AND id <= (
@@ -46,6 +84,8 @@ def monitor(manager):
                        LIMIT 1 OFFSET 100)""",
                 (row["id"], row["id"]),
             )
+    if not changes and not tunnel_events:
+        return
     record_events(
         manager.database,
         [
@@ -57,5 +97,6 @@ def monitor(manager):
                 row["uuid"],
             )
             for row, status in changes
-        ],
+        ]
+        + tunnel_events,
     )

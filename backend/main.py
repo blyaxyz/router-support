@@ -191,6 +191,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def app_script(request: Request):
             return protected_file(request, "app.js")
 
+        @app.get("/journal.js", include_in_schema=False)
+        def journal_script(request: Request):
+            return protected_file(request, "journal.js")
+
         @app.get("/updates.js", include_in_schema=False)
         def updates_script(request: Request):
             return protected_file(request, "updates.js")

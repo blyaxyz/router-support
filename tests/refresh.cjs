@@ -4,7 +4,7 @@ const { chromium } = require('playwright-core'),
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    for (const width of [1440, 390]) {
+    for (const width of [1440, 1024, 390, 320]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       page.setDefaultTimeout(2500);
       const errors = [];
@@ -23,14 +23,21 @@ const { chromium } = require('playwright-core'),
         nfqws2: 1,
       };
       let active = true;
+      const submissions = [];
+      const logQueries = [];
       const r = {
         uuid: 'aa012345-ffff-0000-bbbb-102345678901',
         name: 'Office East',
         model: 'Archer C6',
         agent_version: '2026.12.26.2',
+        agent_tag: 'v2026.12.26.4',
+        agent_update: '2026.12.26.4',
+        updates_configured: true,
+        managed_updates: true,
         status: 'online',
         tunnel_status: 'connected',
         firmware: '23.05.2',
+        ssh_port: 22001,
         public_ip: '192.0.2.1',
         metrics,
         sample_at: now,
@@ -46,6 +53,30 @@ const { chromium } = require('playwright-core'),
             path: path.join(process.cwd(), 'frontend', p === '/' ? 'index.html' : p),
           });
         let json = [];
+        if (p === '/api/logs/search') {
+          logQueries.push(Object.fromEntries(u.searchParams));
+          const event = {
+            id: 11,
+            level: 'WARNING',
+            category: 'ssh_tunnel',
+            router_name: r.name,
+            router_uuid: r.uuid,
+            created_at: new Date().toISOString(),
+            message:
+              'phase=running, reason=forward, port=22001, expected=22001, attempts=2, restarts=1',
+          };
+          json = u.searchParams.has('after')
+            ? { new: 2 }
+            : {
+                total: 1,
+                items: [event],
+                offset: 0,
+                counts: { WARNING: 1 },
+                devices: [r],
+                categories: ['ssh_tunnel'],
+                snapshot: 11,
+              };
+        }
         if (p === '/api/accounts/me') json = { role: 'admin', name: 'admin' };
         if (p === '/api/routers')
           json = [
@@ -63,11 +94,21 @@ const { chromium } = require('playwright-core'),
             cpu: i % 17,
             stamp: now - i * 60,
           })).reverse();
+        if (p.endsWith('/availability'))
+          json = [
+            { status: 'degraded', observed_at: new Date().toISOString(), tunnel_diag: r.tunnel_diag },
+          ];
         if (p.endsWith('/ticket')) json = { ticket: 'test' };
         if (p.endsWith('/files')) json = { free: 34500000, files: [{ name: 'example', bytes: 12 }] };
         if (p === '/api/updates')
           json = { installed: '2026.12.26.2', channel: 'Stable', interval_hours: 6 };
         if (p.endsWith('/jobs')) json = { configured: true, items: [] };
+        if (p.endsWith('/jobs') && route.request().method() === 'POST') {
+          submissions.push(route.request().postDataJSON());
+          r.agent_job = 'queued';
+          r.job_version = r.agent_update;
+          json = { count: 1 };
+        }
         await route.fulfill({ json });
       });
       await page.routeWebSocket('wss://panel.test/**', (ws) => {
@@ -81,6 +122,82 @@ const { chromium } = require('playwright-core'),
       const click = async (text) =>
         page.getByRole('button', { name: text, exact: true }).first().click();
 
+      const card = page.locator('.router-card').filter({ hasText: r.name });
+      r.status = 'degraded';
+      r.tunnel_diag = { phase: 'running', reason: 'forward', port: 22001, attempts: 2, restarts: 1 };
+      await page.evaluate(async () => await loadRouters());
+      await card.locator('.connection-status').click();
+      const diagnosis = page.locator('#connection-info');
+      assert.match(await diagnosis.textContent(), /отказе проброса/);
+      await page.locator('#history-list summary').click();
+      assert.match(await page.locator('#history-list details').textContent(), /отказе проброса/);
+      r.status = 'online';
+      await page.evaluate(async () => await loadRouters());
+      assert.doesNotMatch(await diagnosis.textContent(), /отказе проброса/);
+      await page.locator('#history-journal').click();
+      const journal = page.locator('#logs-dialog');
+      const event = journal.locator('.journal-event');
+      await event.waitFor();
+      assert.equal(logQueries[0].device, r.uuid);
+      assert.match(await event.textContent(), /отказе проброса/);
+      await journal.locator('#journal-extra summary').click();
+      await journal.locator('#journal-cause').selectOption('forward');
+      await page.waitForFunction(() =>
+        document.querySelector('#journal-count').textContent.includes('из 1')
+      );
+      assert(logQueries.some((q) => q.cause === 'forward' && q.category === 'ssh_tunnel'));
+      await event.locator('summary').click();
+      await event.getByText('События ±15 мин').click();
+      await journal.locator('.event-focus[open]').waitFor();
+      assert(logQueries.some((q) => q.focus === '11' && q.start && q.end && q.order === 'asc'));
+      assert(
+        await journal.locator('#journal-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        'journal overflow ' + width
+      );
+      await journal.locator('#journal-back').click();
+      await page.waitForFunction(() =>
+        document.querySelector('#journal-count').textContent.includes('из 1')
+      );
+      assert.equal(await journal.locator('#journal-cause').inputValue(), 'forward');
+      const download = page.waitForEvent('download');
+      await journal.locator('#journal-export').click();
+      assert.equal((await download).suggestedFilename(), 'router-events-11.json');
+      await journal.locator('#logs-close').click();
+      await page.locator('#history-dialog form button').click();
+      await card.locator('.router-journal').click();
+      await event.waitFor();
+      assert.equal(await journal.locator('#journal-device').inputValue(), r.uuid);
+      await journal.locator('#logs-close').click();
+      await card.locator('.device-extra summary').click();
+      await card.locator('.agent-update').click();
+      await card.getByText('В очереди · 2026.12.26.4').waitFor();
+      assert.deepEqual(submissions, [{ routers: [r.uuid], tag: r.agent_tag }]);
+      assert(await card.locator('.notes').isVisible());
+      await card.locator('.terminal-link').first().click();
+      await page.getByText('Подключено', { exact: true }).waitFor();
+      await click('+ Вкладка');
+      await click('A+');
+      assert.equal(await page.locator('#tabs span').count(), 2);
+      assert(
+        await page
+          .locator('.term-tools, .term-tools button')
+          .evaluateAll((controls) => controls.every((el) => el.scrollWidth <= el.clientWidth + 1)),
+        'Toolbar clipping at ' + width
+      );
+      assert(
+        await page
+          .locator('#terminal-output')
+          .evaluate((el) => el.clientHeight > 200 && el.scrollWidth <= el.clientWidth + 1)
+      );
+      await page.locator('#terminal-close').click();
+      await page.locator('#nav').getByText('Мониторинг', { exact: true }).click();
+      await page.locator('.monitor-tools input').fill('office');
+      await page.evaluate(async () => await loadRouters());
+      assert.equal(await page.locator('.monitor-device').count(), 1);
+      assert.equal(await page.locator('.monitor-device dd').count(), 12);
+      assert(
+        await page.locator('.monitor-groups').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+      );
       await click('Устройства');
       await click('Office East');
       await page.waitForSelector('canvas');

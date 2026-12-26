@@ -94,10 +94,24 @@ let selectedTab;
 let tabSequence = 0;
 const tabs = new Set();
 const termDialog = byId('terminal-dialog');
+function terminalState(tab, status) {
+  tab.status = status;
+  if (tab !== selectedTab) return;
+  const line = byId('term-status');
+  line.dataset.state = status;
+  line.textContent = {
+    connecting: 'Подключение…',
+    ready: 'Подключено',
+    retry: 'Переподключение…',
+    closed: 'Сеанс закрыт',
+  }[status];
+}
 function resizeTerminal() {
   if (!selectedTab || !termDialog.open) return;
   selectedTab.fit.fit();
   const { socket, terminal } = selectedTab;
+  byId('term-size').textContent =
+    terminal.cols + ' × ' + terminal.rows + '  ·  ' + terminal.options.fontSize + ' px';
   if (socket?.readyState === WebSocket.OPEN) {
     const data = new DataView(new ArrayBuffer(8));
     data.setUint32(0, 0x53495a45);
@@ -112,7 +126,10 @@ function selectTab(tab) {
   for (const item of tabs) {
     item.pane.hidden = item !== tab;
     item.button.classList.toggle('secondary', item !== tab);
+    item.button.setAttribute('aria-pressed', String(item === tab));
   }
+  terminalState(tab, tab.status || 'connecting');
+  tab.button.parentNode.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   resizeTerminal();
   tab.terminal.focus();
 }
@@ -134,6 +151,7 @@ async function connectTab(tab, router) {
     if (!response.ok) {
       if (tab.attempt && (response.status === 409 || response.status >= 500))
         return retryTab(tab, router);
+      terminalState(tab, 'closed');
       tab.terminal.writeln(String(result.detail));
       return;
     }
@@ -141,6 +159,8 @@ async function connectTab(tab, router) {
     const socket = new WebSocket(`${scheme}://${location.host}/api/terminal/${result.ticket}`);
     tab.socket = socket;
     socket.onopen = () => {
+      if (!tabs.has(tab)) return;
+      terminalState(tab, 'ready');
       tab.stable = setTimeout(() => {
         tab.attempt = 0;
       }, 15000);
@@ -150,6 +170,7 @@ async function connectTab(tab, router) {
     socket.onclose = (event) => {
       if (!tabs.has(tab)) return;
       clearTimeout(tab.stable);
+      terminalState(tab, 'closed');
       if (event.code === 1006 || event.code === 1011) retryTab(tab, router);
       else tab.terminal.writeln('\r\n[Сеанс закрыт]');
     };
@@ -163,6 +184,7 @@ function retryTab(tab, router) {
     tab.terminal.writeln('\r\n[Нет связи]');
     return;
   }
+  terminalState(tab, 'retry');
   tab.terminal.writeln('\r\n[Обрыв связи. Открываем новую оболочку…]');
   tab.retry = setTimeout(() => connectTab(tab, router), 2000 * tab.attempt);
 }
@@ -176,7 +198,10 @@ function openTerminal(router) {
   byId('terminal-scp').onclick = () => openTransfer(router);
   byId('term-add').onclick = () => openTerminal(router);
   const terminal = new Terminal({
-    fontSize: 14,
+    fontSize: matchMedia('(max-width: 600px)').matches ? 12 : 14,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    lineHeight: 1.18,
+    cursorStyle: 'bar',
     cursorBlink: true,
     scrollback: 3000,
     theme: { background: '#060c10', foreground: '#d9efe9', cursor: '#87f5cf' },
@@ -193,6 +218,7 @@ function openTerminal(router) {
   const close = document.createElement('button');
   close.className = 'secondary';
   close.textContent = '×';
+  close.setAttribute('aria-label', 'Закрыть ' + button.textContent);
   const group = document.createElement('span');
   group.append(button, close);
   byId('tabs').append(group);
@@ -231,7 +257,11 @@ termDialog.oncancel = (event) => event.preventDefault();
 termDialog.onclose = () => {
   for (const tab of tabs) disposeTab(tab);
 };
-byId('term-max').onclick = () => termDialog.classList.toggle('maximized');
+byId('term-max').onclick = () => {
+  const full = termDialog.classList.toggle('maximized');
+  byId('term-max').setAttribute('aria-pressed', String(full));
+  selectedTab?.terminal.focus();
+};
 for (const [id, delta] of [
   ['term-more', 1],
   ['term-less', -1],
@@ -241,5 +271,6 @@ for (const [id, delta] of [
     const opt = selectedTab.terminal.options;
     opt.fontSize = Math.max(10, Math.min(26, opt.fontSize + delta));
     resizeTerminal();
+    selectedTab.terminal.focus();
   };
 }

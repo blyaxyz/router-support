@@ -62,7 +62,31 @@ MetricName = Literal[
 ]
 
 
+class TunnelReport(BaseModel):
+    phase: Literal[
+        "registration", "running", "waiting", "no_key", "no_hosts", "no_client", "stopped"
+    ]
+    reason: Literal[
+        "none",
+        "unknown",
+        "forward",
+        "host_key",
+        "auth",
+        "dns",
+        "network",
+        "refused",
+        "timeout",
+        "closed",
+        "options",
+        "unconfirmed",
+    ]
+    port: int = Field(ge=0, le=65535)
+    attempts: int = Field(ge=0, le=2147483647)
+    restarts: int = Field(ge=0, le=2147483647)
+
+
 class HeartbeatRequest(BaseModel):
+    tunnel_diag: TunnelReport | None = None
     metrics: dict[MetricName, FiniteFloat] | None = None
     owner_approved: bool = False
     uuid: UUID
@@ -133,6 +157,11 @@ class PendingConnectionResponse(BaseModel):
 
 
 class RouterResponse(BaseModel):
+    tunnel_diag: TunnelReport | None = None
+    agent_tag: str = ""
+    agent_job: str | None = None
+    job_version: str | None = None
+    updates_configured: bool = False
     managed_updates: bool = False
     client_id: int | None = None
     consent: bool = False

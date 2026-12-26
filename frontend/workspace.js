@@ -150,6 +150,17 @@ const metrics = {
 function metric(router, key) {
   const value = router.metrics?.[key];
   if (value == null) return '—';
+  if ((key === 'rx' || key === 'tx') && value >= 1024) {
+    const scale = value >= 1048576 ? 1048576 : 1024;
+    return (
+      (value / scale).toLocaleString('ru', { maximumFractionDigits: 1 }) +
+      (scale === 1024 ? ' КиБ/с' : ' МиБ/с')
+    );
+  }
+  if (key === 'flash' && value >= 1024)
+    return (value / 1024).toLocaleString('ru', { maximumFractionDigits: 1 }) + ' МиБ';
+  if (key === 'uptime' && value >= 86400)
+    return Math.floor(value / 86400) + ' д ' + Math.floor((value % 86400) / 3600) + ' ч';
   if (key === 'uptime') return duration(new Date(Date.now() - value * 1000).toISOString());
   if (['v2raya', 'nfqws2'].includes(key)) return value ? 'Работает' : 'Остановлен';
   if (key === 'ram' && router.ram_mb) return value + ' / ' + router.ram_mb + ' МиБ';
@@ -157,18 +168,59 @@ function metric(router, key) {
 }
 function monitorPage() {
   const root = page('Мониторинг', 'Мониторинг');
-  const panel = block(root, 'Последние показания');
-  refreshPage = monitorPage;
-  panel.append(action('Обновить', loadRouters));
-  grid(
-    panel,
-    ['Роутер', 'Получено', ...Object.values(metrics).map((m) => m[0])],
-    state.routers.map((r) => [
-      action(r.name, () => devicePage(r.uuid)),
-      r.sample_at ? readableTime(r.sample_at) : 'Нет данных',
-      ...Object.keys(metrics).map((k) => metric(r, k)),
-    ])
-  );
+  const controls = node('div', '', 'monitor-tools');
+  const search = node('input');
+  search.type = 'search';
+  search.placeholder = 'Имя, модель или IP';
+  search.setAttribute('aria-label', 'Поиск по устройствам');
+  const count = node('small');
+  controls.append(search, count, action('Обновить', loadRouters));
+  const list = node('div', '', 'monitor-list');
+  root.append(controls, list);
+  function refreshReadings() {
+    const query = search.value.trim().toLowerCase();
+    const rows = state.routers.filter((r) =>
+      [r.name, r.model, r.public_ip].some((value) => value?.toLowerCase().includes(query))
+    );
+    count.textContent = 'Роутеров · ' + rows.length;
+    const cards = document.createDocumentFragment();
+    if (!rows.length) cards.append(node('p', 'Нет подходящих устройств'));
+    for (const r of rows) {
+      const section = block(cards);
+      section.classList.add('monitor-device');
+      const heading = node('div', '', 'monitor-heading');
+      const name = action(r.name, () => devicePage(r.uuid), 'monitor-name');
+      name.title = 'Открыть графики и обслуживание';
+      heading.append(
+        name,
+        node('span', labels[r.status], 'status ' + r.status),
+        node('small', r.sample_at ? 'Измерено ' + readableTime(r.sample_at) : 'Нет измерений')
+      );
+      section.append(heading);
+      if (!r.sample_at) continue;
+      const groups = node('div', '', 'monitor-groups');
+      for (const [title, keys] of [
+        ['Система', ['cpu', 'ram', 'flash', 'temp']],
+        ['Сеть', ['rx', 'tx', 'ping', 'loss']],
+        ['Устройство и службы', ['uptime', 'wifi', 'v2raya', 'nfqws2']],
+      ]) {
+        const group = node('div');
+        const readings = node('dl');
+        for (const key of keys) {
+          const line = node('div');
+          line.append(node('dt', metrics[key][0]), node('dd', metric(r, key)));
+          readings.append(line);
+        }
+        group.append(node('h4', title), readings);
+        groups.append(group);
+      }
+      section.append(groups);
+    }
+    list.replaceChildren(cards);
+  }
+  refreshPage = refreshReadings;
+  search.oninput = refreshReadings;
+  refreshReadings();
 }
 function drawGraph(panel, data, key, hours) {
   panel.replaceChildren();

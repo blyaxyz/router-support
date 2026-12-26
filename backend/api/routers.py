@@ -211,7 +211,7 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
             connection.execute(
                 """UPDATE routers SET uuid = ?, name = ?, model = ?, firmware = ?,
                    ram_mb = ?, mac_address = ?, public_key = ?, token_digest = ?,
-                   agent_protocol = ?, agent_version = ?, last_seen = ? WHERE id = ?""",
+                   agent_protocol = ?, agent_version = ?, tunnel_diag = NULL, last_seen = ? WHERE id = ?""",
                 (
                     str(payload.uuid),
                     payload.hostname,
@@ -310,6 +310,9 @@ def heartbeat(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid device credentials")
     with request.app.state.database.connect() as connection:
         updates = {"last_seen": now.isoformat(), "agent_version": payload.agent_version or ""}
+        updates["tunnel_diag"] = (
+            payload.tunnel_diag.model_dump_json() if payload.tunnel_diag else None
+        )
         client_ip = external_client_ip(request.scope)
         lookup_ip = ""
         if isinstance(client_ip, IPv4Address):

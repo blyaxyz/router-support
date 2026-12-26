@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from backend.event_log import log_job
 from backend.services.maintenance import remote, snapshot
 from backend.services.releases import REPOSITORY, TAG, number
 
@@ -53,7 +54,7 @@ def confirm_rollback(manager, job):
     except (HTTPException, OSError, ValueError):
         return
     with manager.database.connect() as db:
-        db.execute(
+        updated = db.execute(
             """UPDATE releases_queue SET status='rollback',detail=?,changed=?
             WHERE id=? AND status='verifying' AND changed=? AND router_id IN
             (SELECT id FROM routers WHERE uuid=? AND agent_version=?)""",
@@ -66,6 +67,8 @@ def confirm_rollback(manager, job):
                 job["agent_version"],
             ),
         )
+        if updated.rowcount:
+            log_job(db, job["id"])
 
 
 def public_key():
@@ -112,6 +115,7 @@ def finish(db, job, status, detail):
         "UPDATE releases_queue SET status=?,detail=?,changed=? WHERE id=?",
         (status, detail, int(time.time()), job["id"]),
     )
+    log_job(db, job["id"])
 
 
 def tick(manager, checker):

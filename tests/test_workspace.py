@@ -66,6 +66,7 @@ def test_account_roles_otp_and_revocation(site, role):
     assert client.get("/api/accounts/me").json()["role"] == role
     rows = client.get("/api/routers").json()
     assert len(rows) == (2 if role == "admin" else 1)
+    assert client.get("/api/logs/search").status_code == (200 if role == "admin" else 403)
     if role != "admin":
         assert rows[0]["uuid"] == UUID
         assert client.get("/api/routers/" + SECOND_UUID).status_code == 403
@@ -164,10 +165,19 @@ def test_rollout_signature_queue_and_confirm(site, monkeypatch):
     feed = [{"tag_name": tag, "prerelease": True}]
     assert select_releases(feed) == {}
     state.releases.latest = select_releases(feed, True)
+
+    def inventory():
+        return client.get("/api/routers", headers=ADMIN).json()
+
+    assert all(r["agent_tag"] == tag and r["updates_configured"] for r in inventory())
+    state.releases.error = "feed unavailable"
+    assert all(not r["agent_tag"] for r in inventory())
+    state.releases.error = None
     result = client.post(
         "/api/updates/jobs", headers=ADMIN, json={"routers": [UUID, UUID, SECOND_UUID], "tag": tag}
     )
     assert result.json()["count"] == 2
+    assert all(r["agent_job"] == "queued" and r["job_version"] == "2099.1.1.1" for r in inventory())
     assert client.delete("/api/updates/jobs/2", headers=ADMIN).is_success
     monkeypatch.setattr(rollout, "artifact", lambda tag: content)
     monkeypatch.setattr(rollout, "snapshot", lambda *a, **kw: 1)
@@ -180,6 +190,10 @@ def test_rollout_signature_queue_and_confirm(site, monkeypatch):
         db.execute("UPDATE routers SET agent_version='2099.1.1.1'")
     rollout.tick(state.session_manager, state.releases)
     assert client.get("/api/updates/jobs", headers=ADMIN).json()["items"][-1]["status"] == "done"
+    assert all(r["agent_job"] is None for r in inventory())
+    rows = client.get("/api/logs/search?category=agent_update", headers=ADMIN).json()["items"]
+    assert "status=done" in rows[0]["message"]
+    assert any("status=cancelled" in event["message"] for event in rows)
 
 
 def test_shell_lite_telemetry(tmp_path):
@@ -431,3 +445,97 @@ def test_expired_session_hidden_before_cleanup(site):
           (router_id,started_at,expires_at,status,token_digest,web_port,v2raya_port,nfqws2_port)
           VALUES (1,'2020-01-01T00:00:00+00:00','2020-01-01T01:00:00+00:00','active','test',31011,31012,31013)""")
     assert client.get("/api/sessions/active", headers=ADMIN).json() == []
+
+
+def test_degraded_report_in_inventory_and_history(site, monkeypatch):
+    from backend.services.availability import monitor
+
+    client, state, device = site
+    manager = state.session_manager
+    monkeypatch.setattr(manager, "tunnel_is_listening", lambda port: False)
+    monitor(manager)
+    assert client.get(BASE, headers=ADMIN).json()["tunnel_diag"] is None
+    report = {"phase": "running", "port": 22001, "reason": "forward", "attempts": 2, "restarts": 1}
+
+    def send(**data):
+        return client.post("/api/routers/heartbeat", headers=device, json={"uuid": UUID, **data})
+
+    assert send(tunnel_diag=report, metrics={"cpu": 4}).json()["tunnel_connected"] is False
+    monitor(manager)
+    row = client.get(BASE, headers=ADMIN).json()
+    assert (
+        row["tunnel_diag"] == report and row["status"] == "degraded" and row["metrics"]["cpu"] == 4
+    )
+    assert send(tunnel_diag=dict(report, reason="arbitrary raw log")).status_code == 422
+    monkeypatch.setattr(manager, "tunnel_is_listening", lambda port: True)
+    assert send().is_success
+    monitor(manager)
+    assert client.get(BASE, headers=ADMIN).json()["tunnel_diag"] is None
+    rows = client.get(BASE + "/availability", headers=ADMIN).json()
+    assert rows[0]["status"] == "online" and rows[1]["status"] == "degraded"
+    assert rows[1]["tunnel_diag"] == report
+
+
+def test_journal_filters_snapshot_and_context(site):
+    from backend.event_log import record_events
+
+    client, state, _ = site
+    url = "/api/logs/search"
+    assert client.get(url).status_code == 403
+    assert client.get(url, headers=ADMIN, params={"start": 200, "end": 100}).status_code == 422
+    with state.database.connect() as db:
+        db.execute("UPDATE routers SET name='Офис Роутер' WHERE uuid=?", (UUID,))
+    record_events(
+        state.database,
+        [
+            ("info", "web_terminal", "session_id=123, opened", UUID),
+            ("warning", "web_terminal", "session_id=12, 100% done", UUID),
+            ("error", "web_terminal", "session_id=12, TIMEOUT", UUID),
+            ("error", "web_terminal", "session_id=12, retry", SECOND_UUID),
+            ("info", "backup", "server", None),
+        ],
+    )
+
+    def search(**params):
+        response = client.get(url, headers=ADMIN, params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    params = {"device": UUID, "category": "web_terminal"}
+    first = search(**params, limit=1, level="issues")
+    assert first["counts"] == {"INFO": 1, "ERROR": 1, "WARNING": 1} and first["total"] == 2
+    assert first["items"][0]["level"] == "ERROR"
+    assert search(**params, session=12)["total"] == 2
+    assert search(**params, q="офис")["total"] == 3
+    assert search(q="100%")["total"] == 1
+    assert search(q="timeout")["total"] == 1
+    assert search(device="system")["total"] == 1
+    assert search(end=100)["total"] == 0
+    snap = first["snapshot"]
+    record_events(state.database, [("info", "web_terminal", "new", UUID)])
+    assert search(**params, after=snap) == {"new": 1}
+    assert search(**params, after=snap, level="issues") == {"new": 0}
+    next_page = search(**params, limit=1, offset=1, snapshot=snap)
+    assert next_page["items"][0]["level"] == "WARNING"
+    selected = first["items"][0]["id"]
+    focused = search(**params, order="asc", limit=1, focus=selected)
+    assert focused["offset"] == 2 and focused["items"][0]["id"] == selected
+    assert search(q=f"#{selected}")["total"] == 1
+
+
+def test_journal_distinguishes_ssh_errors_from_repeat_attempts(site, monkeypatch):
+    from backend.services.availability import monitor
+
+    client, state, device = site
+    manager = state.session_manager
+    monkeypatch.setattr(manager, "tunnel_is_listening", lambda port: False)
+    for i, reason in enumerate(["forward", "forward", "timeout"], 1):
+        report = {"phase": "running", "port": 22001, "reason": reason, "attempts": i, "restarts": 0}
+        assert client.post(
+            "/api/routers/heartbeat", headers=device, json={"uuid": UUID, "tunnel_diag": report}
+        ).is_success
+        monitor(manager)
+    rows = client.get("/api/logs/search?category=ssh_tunnel", headers=ADMIN).json()
+    assert rows["total"] == 2
+    assert "reason=timeout" in rows["items"][0]["message"]
+    assert client.get("/api/logs/search?cause=forward", headers=ADMIN).json()["total"] == 1

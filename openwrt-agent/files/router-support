@@ -14,7 +14,7 @@ KEY_FILE="$CONFIG_DIR/id_router_support"
 KNOWN_HOSTS="/root/.ssh/known_hosts"
 TUNNEL_PID=""
 TUNNEL_CONNECTED="false"
-AGENT_VERSION="2026.12.26.4"
+AGENT_VERSION="2026.12.26.5"
 NOTIFIED_VERSION=""
 HTTP_RESPONSE=""
 
@@ -444,6 +444,72 @@ collect_metrics() {
     METRICS=",\"metrics\":{$stats}"
 }
 
+# The two procd instances exchange only state in RAM. The heartbeat never
+# signals a PID: only the tunnel parent may stop its own child.
+TUNNEL_DIR=/var/run/router-support
+
+tunnel_error() {
+    text="$(tail -c 2048 "$TUNNEL_DIR/error" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    case "$text" in
+        *forward*fail*|*fail*forward*|*forward*refused*|*"address already in use"*|*"remote port"*denied*) echo forward ;;
+        *"host key"*|*"hostkey"*|*"fingerprint"*) echo host_key ;;
+        *"permission denied"*|*"auth failed"*|*"no auth methods"*|*"authentication failed"*|*"publickey"*) echo auth ;;
+        *"resolve"*|*"bad address"*|*"name or service"*|*"hostname lookup"*|*"name resolution"*) echo dns ;;
+        *"no route"*|*"unreachable"*|*"network is down"*) echo network ;;
+        *"connection refused"*) echo refused ;;
+        *"timed out"*|*"timeout"*) echo timeout ;;
+        *"connection reset"*|*"connection closed"*|*"remote closed"*|*"broken pipe"*) echo closed ;;
+        *"invalid option"*|*"unknown option"*|*"usage:"*) echo options ;;
+        *) echo unknown ;;
+    esac
+}
+
+write_tunnel_status() {
+    # Monotonic time avoids false stale reports when the router synchronizes NTP.
+    printf '%s %s %s %s %s %s %s\n' "$1" "$tunnel_attempt" "$recoveries" \
+        "${TUNNEL_PID:-0}" "$last_error" "$(cut -d. -f1 /proc/uptime)" "${REVERSE_PORT:-0}" \
+        > "$TUNNEL_DIR/status.tmp" && mv "$TUNNEL_DIR/status.tmp" "$TUNNEL_DIR/status"
+}
+
+read_tunnel_status() {
+    TUNNEL_REPORT=""
+    report_pid=0
+    if ! { read -r phase attempts resets report_pid reason tick active_port < "$TUNNEL_DIR/status"; } 2>/dev/null ||
+        [ "$(( $(cut -d. -f1 /proc/uptime) - tick ))" -gt 35 ]; then
+        phase=stopped attempts=0 resets=0 report_pid=0 reason=none active_port=0
+    fi
+    if [ "$phase" = running ] && [ "${confirmed_pid:-}" = "$report_pid" ]; then
+        reason=none
+    fi
+    # A previous connection may still have held the port at the first positive
+    # check. Keep an explicit forwarding failure from the current client.
+    if [ "$phase" = running ] && [ -s "$TUNNEL_DIR/error" ]; then
+        current_error="$(tunnel_error)"
+        if [ "$current_error" != unknown ]; then reason="$current_error"; fi
+    fi
+    TUNNEL_REPORT=",\"tunnel_diag\":{\"phase\":\"$phase\",\"attempts\":$attempts,\"restarts\":$resets,\"reason\":\"$reason\",\"port\":$active_port}"
+}
+
+watch_tunnel() {
+    if [ "$TUNNEL_CONNECTED" = true ]; then
+        confirmed_pid="${report_pid:-0}"
+        rm -f "$TUNNEL_DIR/retry" 2>/dev/null || true
+    fi
+    if [ "$TUNNEL_CONNECTED" != false ] || [ "${report_pid:-0}" = 0 ]; then
+        misses=0
+        return 0
+    fi
+    if [ "${watched_pid:-}" != "$report_pid" ]; then
+        watched_pid="$report_pid"
+        misses=0
+    fi
+    misses=$((misses + 1))
+    if [ "$misses" -ge 3 ]; then
+        printf '%s\n' "$report_pid" > "$TUNNEL_DIR/retry" || return 0
+        misses=0
+    fi
+}
+
 heartbeat() {
     router_host_key=""
     for host_key_file in \
@@ -465,7 +531,8 @@ heartbeat() {
         approval_time="$(cat "$CONFIG_DIR/approved")"
         if [ "$approval_time" -gt "$(( $(date +%s) - 600 ))" ]; then approved=true; fi
     fi
-    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2,\"agent_version\":\"$AGENT_VERSION\",\"owner_approved\":$approved$METRICS}"
+    read_tunnel_status
+    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2,\"agent_version\":\"$AGENT_VERSION\",\"owner_approved\":$approved$METRICS$TUNNEL_REPORT}"
     if ! http_post_json heartbeat "$SERVER_URL/api/routers/heartbeat" \
         "$DEVICE_TOKEN" "$body" '.support_public_key'; then
         return 1
@@ -550,12 +617,17 @@ start_tunnel() {
         -R "127.0.0.1:$REVERSE_PORT:127.0.0.1:22" \
         "$SSH_USER@$SSH_HOST" &
     TUNNEL_PID="$!"
-    log "tunnel process started as PID $TUNNEL_PID"
 }
 
 stop_tunnel() {
     if [ -n "$TUNNEL_PID" ]; then
-        kill "$TUNNEL_PID" 2>/dev/null || true
+        if kill "$TUNNEL_PID" 2>/dev/null; then
+            # Give our child time to close. A stuck client must not block recovery.
+            sleep 1
+            if kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                kill -KILL "$TUNNEL_PID" 2>/dev/null || true
+            fi
+        fi
         wait "$TUNNEL_PID" 2>/dev/null || true
     fi
 }
@@ -579,41 +651,64 @@ run_daemon() {
 }
 
 run_tunnel() {
-    tunnel_attempt=0
+    mkdir -p "$TUNNEL_DIR"
+    chmod 700 "$TUNNEL_DIR"
+    rm -f "$TUNNEL_DIR/retry"
+    trap 'stop_tunnel; rm -f "$TUNNEL_DIR/status" "$TUNNEL_DIR/error"; exit 0' INT TERM
+    tunnel_attempt=0 recoveries=0 last_error=none
     while :; do
-        # Reload state written by registration or the heartbeat process. This
-        # also picks up a changed server endpoint without rebooting the router.
         load_config || true
         if [ -z "${DEVICE_TOKEN:-}" ]; then
+            write_tunnel_status registration
             if ! register_device; then
                 log "tunnel registration is unavailable; retrying in 10 seconds"
                 sleep 10
                 continue
             fi
         fi
-        if [ ! -r "$KEY_FILE" ]; then
-            log "reverse SSH private key is missing: $KEY_FILE; retrying in 10 seconds"
+        if [ ! -s "$KEY_FILE" ]; then
+            write_tunnel_status no_key
+            log "reverse SSH private key is missing; retrying in 10 seconds"
             sleep 10
             continue
         fi
         if [ ! -s "$KNOWN_HOSTS" ]; then
-            log "SSH trusted hosts file is missing: $KNOWN_HOSTS; retrying in 10 seconds"
+            write_tunnel_status no_hosts
+            log "SSH trusted hosts file is missing; retrying in 10 seconds"
+            sleep 10
+            continue
+        fi
+        if ! command -v dbclient >/dev/null 2>&1; then
+            write_tunnel_status no_client
+            log "dbclient is not installed"
             sleep 10
             continue
         fi
         tunnel_attempt=$((tunnel_attempt + 1))
         log "connecting reverse SSH tunnel to $SSH_HOST:$SSH_SERVER_PORT (server port $REVERSE_PORT, attempt $tunnel_attempt)"
-        if HOME=/root dbclient -N -T \
-            -K 30 -I 0 \
-            -i "$KEY_FILE" \
-            -p "$SSH_SERVER_PORT" \
-            -R "127.0.0.1:$REVERSE_PORT:127.0.0.1:22" \
-            "$SSH_USER@$SSH_HOST"; then
-            log "reverse SSH tunnel ended; reconnecting in 10 seconds"
-        else
-            status="$?"
-            log "reverse SSH tunnel failed with exit status $status; reconnecting in 10 seconds"
-        fi
+        start_tunnel 2>"$TUNNEL_DIR/error"
+        forced=0
+        while kill -0 "$TUNNEL_PID" 2>/dev/null; do
+            write_tunnel_status running
+            if [ -s "$TUNNEL_DIR/retry" ]; then
+                retry_pid="$(cat "$TUNNEL_DIR/retry" 2>/dev/null || true)"
+                rm -f "$TUNNEL_DIR/retry"
+                if [ "$retry_pid" = "$TUNNEL_PID" ]; then
+                    log "server missed the reverse port three times; reconnecting SSH"
+                    recoveries=$((recoveries + 1))
+                    forced=1
+                    stop_tunnel
+                    break
+                fi
+            fi
+            sleep 5
+        done
+        if [ "$forced" = 0 ]; then wait "$TUNNEL_PID" || true; fi
+        TUNNEL_PID=""
+        last_error="$(tunnel_error)"
+        if [ "$forced" = 1 ] && [ "$last_error" = unknown ]; then last_error=unconfirmed; fi
+        log "reverse SSH tunnel ended ($last_error); retrying in 10 seconds"
+        write_tunnel_status waiting
         sleep 10
     done
 }
@@ -646,6 +741,7 @@ run_heartbeat_loop() {
             }
         fi
         if heartbeat; then
+            watch_tunnel
             if [ "$heartbeat_state" != "connected" ]; then
                 log "heartbeat connection established"
                 heartbeat_state="connected"
@@ -667,6 +763,7 @@ run_heartbeat_loop() {
                 tunnel_state="waiting"
             fi
         else
+            misses=0
             if [ "$heartbeat_state" != "failed" ]; then
                 log "heartbeat failed; HTTP/TLS error is shown above, retrying"
                 heartbeat_state="failed"

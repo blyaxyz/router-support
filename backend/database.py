@@ -156,10 +156,16 @@ class Database:
                 "ip_lookup_at": "TEXT",
                 "agent_protocol": "INTEGER NOT NULL DEFAULT 0",
                 "agent_version": "TEXT NOT NULL DEFAULT ''",
+                "tunnel_diag": "TEXT",
             }
             for column, definition in migrations.items():
                 if column not in columns:
                     connection.execute(f"ALTER TABLE routers ADD COLUMN {column} {definition}")
+            if not any(
+                row["name"] == "tunnel_diag"
+                for row in connection.execute("PRAGMA table_info(availability)")
+            ):
+                connection.execute("ALTER TABLE availability ADD COLUMN tunnel_diag TEXT")
             session_columns = {
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(support_sessions)").fetchall()

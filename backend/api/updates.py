@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.auth import require_engineer
+from backend.event_log import log_job
 from backend.services.releases import supports_rollout
 from backend.services.rollout import public_key
 
@@ -55,7 +56,7 @@ def schedule(payload: Selection, request: Request):
                     raise HTTPException(
                         409, "Обновите старую службу OpenWrt вручную для поддержки отката"
                     )
-                count += db.execute(
+                created = db.execute(
                     """INSERT OR IGNORE INTO releases_queue
                     (router_id,stamp,actor,version,tag,status,detail,changed)
                     VALUES(?,?,?,?,?,'queued','Ожидание связи, согласия и завершения поддержки',?)""",
@@ -67,7 +68,10 @@ def schedule(payload: Selection, request: Request):
                         release.tag,
                         now,
                     ),
-                ).rowcount
+                )
+                if created.rowcount:
+                    count += 1
+                    log_job(db, created.lastrowid)
     return {"count": count}
 
 
@@ -80,4 +84,5 @@ def cancel(ident: int, request: Request):
             (int(time.time()), ident),
         ).rowcount:
             raise HTTPException(409, "Задание уже запущено")
+        log_job(db, ident)
     return {"cancelled": True}

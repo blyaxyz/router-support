@@ -88,9 +88,23 @@ function renderReleaseDialog() {
     info.agent,
     offer && ready
   );
-  if (offer && ready && admin() && !info.agent.command && target && !target.managed_updates) {
+  if (offer && ready && admin() && target && !target.updates_configured) {
+    agent.append(
+      node(
+        'p',
+        'Для установки одной кнопкой задайте публичный ключ ROUTER_SUPPORT_RELEASE_KEY в /etc/router-support/backend.env и перезапустите router-support.service.'
+      )
+    );
+  }
+  if (offer && ready && admin() && target && !target.managed_updates) {
     agent.append(node('p', 'Сначала обновите агент и службу procd вручную до 2026.12.26.2 или новее.'));
-  } else if (offer && ready && admin() && !info.agent.command) {
+  } else if (
+    offer &&
+    ready &&
+    admin() &&
+    !info.agent.command &&
+    (!target || target.updates_configured)
+  ) {
     agent.append(
       action(
         target ? 'Обновить агент' : 'Выбрать устройства',
@@ -154,3 +168,63 @@ function showUpdates(uuid) {
 
 byId('open-updates').onclick = () => showUpdates();
 byId('check-releases').onclick = () => loadReleases(true);
+
+const submittingUpdates = new Set();
+
+function renderAgentOffer(card, router) {
+  const panel = card.querySelector('.agent-panel');
+  const label = panel.querySelector('.agent-state');
+  const button = panel.querySelector('.agent-update');
+  panel.querySelector('.agent-version').textContent = router.agent_version || 'Версия неизвестна';
+  const jobs = { queued: 'В очереди', installing: 'Установка', verifying: 'Проверка' };
+  if (router.agent_job || submittingUpdates.has(router.uuid)) {
+    panel.classList.add('pending');
+    label.textContent = router.agent_job
+      ? jobs[router.agent_job] + ' · ' + router.job_version
+      : 'Отправляем…';
+    return;
+  }
+  if (!router.agent_tag || !router.agent_version) {
+    label.textContent = router.agent_version ? 'Релиз не проверен' : 'Нужна проверка версии';
+    return;
+  }
+  if (!router.agent_update) {
+    label.textContent = 'Обновлений нет';
+    panel.classList.add('current');
+    return;
+  }
+  panel.classList.add('available');
+  label.textContent = 'Доступна ' + router.agent_update;
+  if (!admin()) return;
+  button.hidden = false;
+  if (!router.managed_updates || !router.updates_configured) {
+    button.textContent = router.managed_updates ? 'Настроить обновления' : 'Как обновить';
+    button.onclick = () => showUpdates(router.uuid);
+    button.classList.add('secondary');
+    return;
+  }
+  button.textContent = 'Обновить агент';
+  button.title =
+    'Добавить в очередь. Установка начнётся после завершения поддержки и получения необходимых разрешений.';
+  button.onclick = async () => {
+    if (submittingUpdates.has(router.uuid)) return;
+    submittingUpdates.add(router.uuid);
+    button.disabled = true;
+    label.textContent = 'Отправляем…';
+    try {
+      const result = await api('/api/updates/jobs', 'POST', {
+        routers: [router.uuid],
+        tag: router.agent_tag,
+      });
+      button.hidden = true;
+      label.textContent = result.count ? 'В очереди' : 'Проверяем состояние…';
+    } catch (error) {
+      alert(error.message);
+      label.textContent = 'Проверьте обновления';
+      button.disabled = false;
+    } finally {
+      submittingUpdates.delete(router.uuid);
+      await loadRouters();
+    }
+  };
+}

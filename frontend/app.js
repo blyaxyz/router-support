@@ -1,5 +1,4 @@
 const state = { routers: [], pending: [], sessions: new Map() };
-let logsTimer = null;
 const elements = {
   routers: document.querySelector('#routers'),
   message: document.querySelector('#message'),
@@ -119,10 +118,67 @@ function notifyChanges(routers) {
   alert.querySelector('span').textContent = changes.map(r => r.name + ' · ' + labels[r.status]).join('  /  ');
 }
 
+const sshReasons = {
+  forward: 'SSH сообщил об отказе проброса порта. Проверьте, освободился ли порт старого подключения и разрешён ли проброс на сервере.',
+  host_key: 'SSH сообщил об ошибке ключа сервера. Сверьте ключ с администратором сервера.',
+  auth: 'Ошибка аутентификации. Проверьте регистрацию роутера и соответствие его ключа записи на сервере.',
+  dns: 'Не удалось определить адрес SSH-сервера. Проверьте DNS роутера.',
+  network: 'Нет маршрута до SSH-сервера. Проверьте WAN и маршрутизацию после восстановления сети.',
+  refused: 'Соединение отклонено. Проверьте службу SSH и её порт на сервере.',
+  timeout: 'Истекло время ожидания SSH. Проверьте доступность серверного SSH-порта из сети роутера.',
+  closed: 'SSH-соединение прервано. Проверьте смену WAN-адреса и журнал службы SSH на сервере.',
+  options: 'Клиент SSH не поддерживает параметры запуска. Проверьте версию Dropbear.',
+  unconfirmed: 'Сервер трижды не обнаружил порт при работающем клиенте. Агент запустил переподключение.',
+  unknown: 'Процесс SSH завершился без распознанной причины. Проверьте журнал роутера.',
+};
+const tunnelPhases = {
+  registration: 'Ожидается регистрация устройства.',
+  no_key: 'Агент не нашёл ключ устройства. Проверьте установку агента.',
+  no_hosts: 'Не найден список доверенных SSH-серверов. Проверьте получение настроек через HTTPS.',
+  no_client: 'На роутере отсутствует команда dbclient. Проверьте установку Dropbear.',
+  stopped: 'Нет свежего отчёта процесса туннеля. Проверьте службу router-support на роутере.',
+  running: 'Процесс dbclient запущен.',
+  waiting: 'Агент ожидает повторного подключения.',
+};
+
+function explainTunnel(report, expectedPort) {
+  if (!report) return 'Агент не передал данные о причине. Для диагностики нужен агент 2026.12.26.5 или новее. На роутере доступен журнал logread -e router-support.';
+  const lines = [tunnelPhases[report.phase]];
+  if (report.port && expectedPort && report.port !== expectedPort)
+    lines.push('Агент использует порт ' + report.port + ', сервер ожидает ' + expectedPort + '. Проверьте привязку устройства.');
+  if (sshReasons[report.reason]) lines.push(sshReasons[report.reason]);
+  else if (report.phase === 'running') lines.push('Причина пока не подтверждена. Если сервер трижды подряд не увидит порт, агент повторит подключение.');
+  lines.push('Попыток с запуска службы · ' + report.attempts + '   /   Перезапусков по проверке · ' + report.restarts);
+  return lines.join(' ');
+}
+
+function renderConnection(router) {
+  const box = byId('connection-info');
+  box.replaceChildren();
+  if (!router) {
+    box.append(node('p', 'Устройство больше не доступно.'));
+    return;
+  }
+  const problem = router.status === 'degraded';
+  box.classList.toggle('degraded',problem);
+  box.append(node('strong',labels[router.status] + (router.status_since ? ' · ' + duration(router.status_since) : '')));
+  const seen = new Date(router.last_seen).toLocaleString('ru');
+  box.append(node('p','Последний ответ по HTTPS · ' + seen));
+  if (router.status === 'offline') {
+    box.append(node('p','Нет свежего ответа агента. Текущее состояние SSH на роутере неизвестно.'));
+    return;
+  }
+  box.append(node('p','Обратный порт ' + router.ssh_port + (problem ? ' на сервере не обнаружен.' : ' обнаружен на сервере.')));
+  if (problem) box.append(node('p',explainTunnel(router.tunnel_diag,router.ssh_port)));
+}
+
 async function showHistory(router) {
   const dialog = byId('history-dialog');
   dialog.querySelector('strong').textContent = 'История связи · ' + router.name;
   const list = byId('history-list');
+  renderConnection(router);
+  byId('history-journal').hidden = !admin();
+  byId('history-journal').onclick = () => openJournal(router.uuid);
   list.textContent = 'Загрузка…';
   dialog.showModal();
   const requestId = dialog.dataset.uuid = router.uuid;
@@ -140,6 +196,13 @@ async function showHistory(router) {
       const end = index ? Date.parse(events[index - 1].observed_at) : Date.now();
       row.append(new Date(event.observed_at).toLocaleString('ru'), badge,
         duration(event.observed_at, end) + (index ? '' : ' · сейчас'));
+      if (event.status === 'degraded') {
+        const detail = node('details');
+        detail.append(node('summary','Сведения о сбое'),node('p',event.tunnel_diag
+          ? explainTunnel(event.tunnel_diag)
+          : 'При этой проверке сервер не обнаружил обратный порт. Данные агента о причине не сохранены.'));
+        row.append(detail);
+      }
       list.append(row);
     });
   } catch (error) {
@@ -150,6 +213,8 @@ async function showHistory(router) {
 function render() {
   renderPendingConnections();
   const filtered = selectRouters();
+  const expanded = new Set([...elements.routers.querySelectorAll('.device-extra[open]')]
+    .map(item => item.querySelector('.uuid').textContent));
   const cards = document.createDocumentFragment();
   let group = '';
   for (const router of filtered) {
@@ -165,13 +230,17 @@ function render() {
     card.querySelector('.model').textContent = router.model || 'Модель не определена';
     card.querySelector('.uuid').textContent = router.uuid;
     card.querySelector('.firmware').textContent = router.firmware || '—';
-    card.querySelector('.agent-version').textContent = router.agent_version || 'Версия неизвестна';
-    if (router.agent_update) {
-      const update = card.querySelector('.agent-update');
-      update.hidden = false;
-      update.textContent = 'Обновить до ' + router.agent_update;
-      update.onclick = () => showUpdates(router.uuid);
+    renderAgentOffer(card, router);
+    const extra = card.querySelector('.device-extra');
+    extra.open = expanded.has(router.uuid);
+    if (router.notes || drafts.has(router.uuid)) extra.querySelector('summary').textContent += ' •';
+    const readings = card.querySelector('.quick-metrics');
+    for (const key of ['cpu', 'ram', 'uptime', 'wifi']) {
+      const item = node('div');
+      item.append(node('dt', metrics[key][0]), node('dd', metric(router, key)));
+      readings.append(item);
     }
+    readings.title = router.sample_at ? 'Измерено ' + readableTime(router.sample_at) : 'Нет измерений';
     card.querySelector('.mac').textContent = router.mac_address || '—';
     card.querySelector('.public-ip').textContent = router.public_ip || '—';
     card.querySelector('.ip-location').textContent = [
@@ -190,8 +259,13 @@ function render() {
       online: 'Онлайн', degraded: 'Нет SSH-туннеля', offline: 'Офлайн',
     }[router.status] || router.status;
     badge.classList.add(router.status);
+    badge.title = 'Показать состояние SSH и историю связи';
+    badge.onclick = () => showHistory(router);
     card.querySelector('.rename').addEventListener('click', () => renameRouter(router));
     const notes = card.querySelector('.notes');
+    const journal = card.querySelector('.router-journal');
+    journal.hidden = !admin();
+    journal.onclick = () => openJournal(router.uuid);
     card.querySelector('.history').onclick = () => showHistory(router);
     if (router.status_since) {
       card.querySelector('.availability span').textContent =
@@ -370,39 +444,6 @@ async function renameRouter(router) {
   }
 }
 
-async function loadLogs() {
-  const output = document.querySelector('#logs-output');
-  try {
-    const response = await fetch('/api/logs?limit=300');
-    requireAccess(response);
-    if (!response.ok) throw new Error(`Ошибка журнала: ${response.status}`);
-    const events = await response.json();
-    output.textContent = events.length ? events.map((event) => {
-      const time = new Intl.DateTimeFormat('ru', {
-        dateStyle: 'short', timeStyle: 'medium',
-      }).format(new Date(event.created_at));
-      const router = event.router_uuid ? ` · ${event.router_uuid}` : '';
-      return `${time} · ${event.level} · ${event.category}${router}\n${event.message}`;
-    }).join('\n\n') : 'Событий пока нет';
-    output.scrollTop = output.scrollHeight;
-  } catch (error) {
-    output.textContent = error.message;
-  }
-}
-
-document.querySelector('#open-logs').addEventListener('click', () => {
-  document.querySelector('#logs-dialog').showModal();
-  loadLogs();
-  clearInterval(logsTimer);
-  logsTimer = setInterval(loadLogs, 5000);
-});
-document.querySelector('#refresh-logs').addEventListener('click', loadLogs);
-document.querySelector('#logs-close').addEventListener('click', () => {
-  clearInterval(logsTimer);
-  logsTimer = null;
-  document.querySelector('#logs-dialog').close();
-});
-
 async function toggleSupport(uuid, button) {
   button.disabled = true;
   const session = state.sessions.get(uuid);
@@ -471,6 +512,8 @@ async function loadRouters() {
     if (current !== revision) return;
     notifyChanges(routers);
     state.routers = routers;
+    const historyDialog = byId('history-dialog');
+    if (historyDialog.open) renderConnection(routers.find(r => r.uuid === historyDialog.dataset.uuid));
     renderReleaseSummary();
     state.pending = pending;
     const known = new Set(routers.map(r => r.uuid));
@@ -579,7 +622,6 @@ elements.search.addEventListener('input', resetPage);
 for (const id of ['filter', 'sort', 'group']) byId(id).onchange = resetPage;
 byId('more').onclick = () => { visibleCount += pageSize; render(); };
 byId('alerts').querySelector('button').onclick = () => { byId('alerts').hidden = true; };
-byId('logs-dialog').addEventListener('close', () => clearInterval(logsTimer));
 setInterval(() => {
   if (byId('auto').checked && !document.hidden && !loading && !changingSession &&
       !document.querySelector('.save-notes:disabled')) {
