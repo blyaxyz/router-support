@@ -61,6 +61,15 @@ const { chromium } = require('playwright-core'),
             path: path.join(process.cwd(), 'frontend', p === '/' ? 'index.html' : p),
           });
         let json = [];
+        if (p === '/api/migration')
+          json = {
+            devices: [
+              { ...r, imported: 1, received_at: new Date().toISOString() },
+              { ...r, uuid: 'waiting', name: 'Offline', imported: 1 },
+            ],
+            sessions: 0,
+            jobs: 0,
+          };
         if (p === '/api/clients') {
           if (route.request().method() === 'POST') {
             const data = route.request().postDataJSON();
@@ -285,6 +294,12 @@ const { chromium } = require('playwright-core'),
       await editor.getByText('Записать').click();
       await editor.locator('article').getByText('Проверено').waitFor();
       await editor.getByText('Закрыть').click();
+      await click('Переезд');
+      await page.getByText('Подключён', { exact: true }).first().waitFor();
+      await page.getByLabel('Состояние переезда').selectOption('waiting');
+      await page.getByText('Offline', { exact: true }).first().waitFor();
+      assert.equal(await page.locator('.move-command').count(), 3);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await click('Сессии');
       const history = page.locator('.session-history');
       const pageSize = width <= 600 ? 5 : 10;

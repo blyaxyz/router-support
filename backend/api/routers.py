@@ -304,10 +304,22 @@ def heartbeat(
             (str(payload.uuid),),
         ).fetchone()
     if not row:
-        _record_unknown_connection(payload, request, token, now)
+        if not settings.migration_relay:
+            _record_unknown_connection(payload, request, token, now)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "device awaits engineer approval")
     if not tokens_match(token, row["token_digest"], settings.device_token_pepper):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid device credentials")
+    if settings.migration_relay:
+        # Keep the old database frozen. Only already enrolled devices may learn the new endpoint.
+        return HeartbeatResponse(
+            server_time=now,
+            server_url=settings.migration_server_url,
+            ssh_host=settings.migration_ssh_host,
+            ssh_host_key=settings.migration_ssh_host_key,
+            ssh_server_port=settings.migration_ssh_port,
+            tunnel_connected=False,
+            support_public_key=settings.support_public_key.read_text(encoding="utf-8").strip(),
+        )
     with request.app.state.database.connect() as connection:
         updates = {"last_seen": now.isoformat(), "agent_version": payload.agent_version or ""}
         updates["tunnel_diag"] = (
@@ -351,6 +363,10 @@ def heartbeat(
             (*updates.values(), str(payload.uuid)),
         )
         router_id = row["id"]
+        connection.execute(
+            "UPDATE migration_devices SET received_at=? WHERE router_id=? AND received_at IS NULL",
+            (now.isoformat(), router_id),
+        )
         stamp = int(now.timestamp())
         if payload.owner_approved:
             connection.execute(

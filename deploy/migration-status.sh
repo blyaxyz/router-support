@@ -17,15 +17,20 @@ from datetime import datetime
 database, since_text = sys.argv[1:]
 since = datetime.fromisoformat(since_text.replace("Z", "+00:00"))
 connection = sqlite3.connect(database)
+managed = connection.execute(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_devices'"
+).fetchone() and connection.execute("SELECT 1 FROM migration_devices LIMIT 1").fetchone()
 rows = connection.execute(
-    "SELECT uuid, name, ssh_port, last_seen FROM routers ORDER BY name"
+    "SELECT uuid, name, ssh_port, received_at FROM routers r "
+    "JOIN migration_devices d ON d.router_id=r.id ORDER BY name"
+    if managed else "SELECT uuid, name, ssh_port, last_seen FROM routers ORDER BY name"
 ).fetchall()
 migrated = 0
 tunneled = 0
 print(f"Migration heartbeat checkpoint: {since_text}")
 print("MOVED  TUNNEL  REVERSE PORT  ROUTER")
 for uuid, name, port, last_seen in rows:
-    moved = datetime.fromisoformat(last_seen) > since
+    moved = bool(last_seen) if managed else datetime.fromisoformat(last_seen) > since
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         probe.bind(("127.0.0.1", port))

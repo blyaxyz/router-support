@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import threading
 import time
 from collections import defaultdict, deque
@@ -7,6 +8,8 @@ from ipaddress import IPv4Address, ip_address
 
 from starlette.responses import PlainTextResponse
 
+
+MIGRATION_PAUSE = Path("/etc/router-support/migration-pause")
 
 PUBLIC_PATHS = {
     "/healthz",
@@ -48,19 +51,29 @@ class PanelAccessMiddleware:
     def __init__(self, app, settings):
         self.app = app
         self.allowed_networks = settings.panel_allowed_networks
+        self.relay = settings.migration_server_url if settings.migration_relay else ""
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "").rstrip("/") or "/"
+        paused = path != "/healthz" and MIGRATION_PAUSE.is_file()
+        if paused or (self.relay and path not in {"/healthz", "/api/routers/heartbeat"}):
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 4403})
+                return
+            await PlainTextResponse(
+                "Идёт перенос сервера." if paused else f"Панель перенесена. Откройте {self.relay}",
+                status_code=503,
+                headers={"Cache-Control": "no-store"},
+            )(scope, receive, send)
+            return
         if path in PUBLIC_PATHS:
             await self.app(scope, receive, send)
             return
         client_ip = external_client_ip(scope)
-        if client_ip is not None and any(
-            client_ip in network for network in self.allowed_networks
-        ):
+        if client_ip is not None and any(client_ip in network for network in self.allowed_networks):
             await self.app(scope, receive, send)
             return
         if scope["type"] == "websocket":

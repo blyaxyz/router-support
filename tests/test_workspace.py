@@ -67,6 +67,7 @@ def test_account_roles_otp_and_revocation(site, role):
     rows = client.get("/api/routers").json()
     assert len(rows) == (2 if role == "admin" else 1)
     assert client.get("/api/logs/search").status_code == (200 if role == "admin" else 403)
+    assert client.get("/api/migration").status_code == (200 if role == "admin" else 403)
     if role != "admin":
         assert rows[0]["uuid"] == UUID
         assert client.get("/api/routers/" + SECOND_UUID).status_code == 403

@@ -1171,7 +1171,12 @@ async function startWorkspace() {
     sections.push(['Сессии', sessionsPage]);
     if (operator()) sections.push(['Копии', () => backupPage()]);
     sections.push(['Обновления', updatePage]);
-    if (admin()) sections.push(['Журнал', () => byId('open-logs').click()], ['Доступ', accessPage]);
+    if (admin())
+      sections.push(
+        ['Журнал', () => byId('open-logs').click()],
+        ['Переезд', migrationPage],
+        ['Доступ', accessPage]
+      );
     for (const [title, handler] of sections) nav.append(action(title, handler));
     byId('theme').onclick = () => {
       document.body.classList.toggle('light');
@@ -1188,4 +1193,153 @@ async function startWorkspace() {
   } catch (e) {
     elements.message.textContent = e.message;
   }
+}
+
+async function migrationPage() {
+  const root = page('Переезд на другой VPS', 'Переезд');
+  const progress = block(root, 'Состояние переноса');
+  const summary = node('div', '', 'stats');
+  const status = node('p', 'Проверяем состояние…');
+  const filters = node('div', '', 'session-tools');
+  const search = node('input');
+  search.type = 'search';
+  search.placeholder = 'Имя или UUID роутера';
+  search.setAttribute('aria-label', 'Поиск роутера');
+  const filter = choice([
+    ['', 'Все устройства'],
+    ['waiting', 'Ждём ответ'],
+    ['missing', 'Ответ без SSH'],
+    ['ready', 'Подключены'],
+    ['legacy', 'Старые агенты'],
+  ]);
+  filter.setAttribute('aria-label', 'Состояние переезда');
+  const list = node('div');
+  const nav = node('div', '', 'session-nav');
+  filters.append(search, filter, action('Обновить', loadRouters));
+  progress.append(summary, status, filters, list, nav);
+  const steps = block(root, 'Как перенести сервер');
+  steps.append(
+    node(
+      'p',
+      'Установите ту же версию панели на чистый VPS с отдельным HTTPS-адресом. Завершите поддержку и обновления. Понадобится административный SSH-доступ со старого VPS на новый.'
+    )
+  );
+  for (const [title, cmd] of [
+    ['1. Новый VPS · получить код на один час', 'prepare'],
+    ['2. Старый VPS · ввести код, проверить адрес и подтвердить отправку', 'send'],
+    ['3. Новый VPS · проверить первые ответы роутеров', 'status'],
+  ]) {
+    const command = 'sudo routersupport-server migrate ' + cmd;
+    const line = node('div', '', 'move-command');
+    line.append(
+      node('code', command),
+      action('Копировать', () => navigator.clipboard.writeText(command))
+    );
+    steps.append(node('h4', title), line);
+  }
+  steps.append(
+    node(
+      'p',
+      'На время передачи панель будет недоступна. После переезда войдите на новом VPS с прежней учётной записью. Оставьте старый адрес доступным по HTTPS для выключенных роутеров.'
+    )
+  );
+  steps.append(
+    node(
+      'p',
+      'Отменить неиспользованный код на новом VPS можно командой sudo routersupport-server migrate cancel. После переключения автоматического возврата нет.'
+    )
+  );
+  let devices = [],
+    number = 1,
+    request = 0;
+  function show() {
+    const query = search.value.trim().toLowerCase();
+    const matches = devices.filter(
+      (r) =>
+        (!filter.value || r.stage === filter.value) &&
+        (r.name + ' ' + r.uuid).toLowerCase().includes(query)
+    );
+    const pages = Math.max(1, Math.ceil(matches.length / 10));
+    number = Math.min(number, pages);
+    list.replaceChildren();
+    if (matches.length) {
+      grid(
+        list,
+        ['Устройство', 'Агент', 'Состояние', 'Первый ответ'],
+        matches
+          .slice((number - 1) * 10, number * 10)
+          .map((r) => [
+            action(r.name, () => devicePage(r.uuid)),
+            r.agent_version || '—',
+            {
+              ready: 'Подключён',
+              waiting: 'Ждём ответ',
+              missing: 'Без SSH',
+              legacy: 'Обновить агент',
+              source: 'Поддерживает переезд',
+              offline: 'Перенесён · офлайн',
+            }[r.stage],
+            r.received_at ? new Date(r.received_at).toLocaleString('ru') : '—',
+          ])
+      );
+    } else list.append(node('p', 'Нет подходящих устройств.'));
+    pageLinks(nav, number, pages, (n) => {
+      number = n;
+      show();
+    });
+  }
+  filter.onchange = search.oninput = () => {
+    number = 1;
+    show();
+  };
+  refreshPage = async () => {
+    const id = ++request;
+    const data = await api('/api/migration');
+    if (!root.isConnected || id !== request) return;
+    const current = new Map(state.routers.map((r) => [r.uuid, r.status]));
+    const moved = data.devices.filter((r) => r.imported);
+    devices = data.devices.map((r) => {
+      const state = current.get(r.uuid);
+      const stage = !r.imported
+        ? r.agent_protocol < 2
+          ? 'legacy'
+          : 'source'
+        : !r.received_at
+          ? 'waiting'
+          : state === 'online'
+            ? 'ready'
+            : state === 'offline'
+              ? 'offline'
+              : 'missing';
+      return { ...r, stage };
+    });
+    const legacy = devices.filter((r) => r.stage === 'legacy').length;
+    const counts = moved.length
+      ? [
+          ['Перенесено записей', moved.length],
+          ['Ответили', moved.filter((r) => r.received_at).length],
+          ['Сейчас с SSH', devices.filter((r) => r.stage === 'ready').length],
+          ['Ждём ответ', moved.filter((r) => !r.received_at).length],
+        ]
+      : [
+          ['Роутеров', devices.length],
+          ['Старые агенты', legacy],
+          ['Сессии', data.sessions],
+          ['Задания', data.jobs],
+        ];
+    summary.replaceChildren(
+      ...counts.map(([name, value]) => {
+        const item = node('div', name);
+        item.append(node('strong', value));
+        return item;
+      })
+    );
+    status.textContent = moved.length
+      ? 'Учитываются только ответы на этом VPS после импорта.'
+      : legacy || data.sessions || data.jobs
+        ? 'Обновите старые агенты и завершите активные сессии и задания.'
+        : 'Проверка адресов, версии и резервное копирование выполняются мастером на VPS.';
+    show();
+  };
+  await refreshPage();
 }

@@ -17,8 +17,15 @@ UPDATER = Path("/opt/router-support/deploy/verified-server-update.sh")
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["migrate"]:
+        from backend.migration import main as migrate
+
+        return migrate(argv[1:])
     parser = argparse.ArgumentParser(
-        prog="routersupport-server", description="Обновление сервера Router Support"
+        prog="routersupport-server",
+        description="Обновление сервера Router Support",
+        epilog="Переезд на новый VPS — routersupport-server migrate --help",
     )
     parser.add_argument(
         "action",

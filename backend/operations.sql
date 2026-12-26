@@ -42,3 +42,9 @@ CREATE TABLE IF NOT EXISTS support_owners (
     session_id INTEGER PRIMARY KEY REFERENCES support_sessions(id) ON DELETE CASCADE,
     actor TEXT, deadline INTEGER
 );
+
+-- Only the receiving server populates this list, before starting its API.
+CREATE TABLE IF NOT EXISTS migration_devices (
+    router_id INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE,
+    received_at TEXT
+);

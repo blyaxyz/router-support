@@ -758,3 +758,6 @@ body[data-role="observer"] .primary-actions { grid-template-columns:1fr; }
   .customer-fields { grid-template-columns:minmax(0,1fr); }
   .customer-dialog :is(input,textarea,select) { font-size:16px; }
 }
+.move-command { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
+.move-command code { color:var(--accent); overflow-wrap:anywhere; }
+.move-command button { font-size:.78rem; min-height:32px; padding:6px 10px; }

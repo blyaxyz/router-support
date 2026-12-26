@@ -36,9 +36,7 @@ def _panel_networks() -> tuple[IPv4Network, ...]:
 
 
 def _ip_lookup_url() -> str:
-    value = os.getenv(
-        "ROUTER_SUPPORT_IP_LOOKUP_URL", "https://ipwho.is/{ip}"
-    ).strip()
+    value = os.getenv("ROUTER_SUPPORT_IP_LOOKUP_URL", "https://ipwho.is/{ip}").strip()
     if value and (not value.startswith("https://") or "{ip}" not in value):
         raise RuntimeError(
             "ROUTER_SUPPORT_IP_LOOKUP_URL must be empty or an HTTPS URL containing {ip}"
@@ -66,6 +64,7 @@ class Settings:
     heartbeat_timeout_seconds: int
     panel_allowed_networks: tuple[IPv4Network, ...]
     ip_lookup_url: str = "https://ipwho.is/{ip}"
+    migration_relay: bool = False
     migration_server_url: str = ""
     migration_ssh_host: str = ""
     migration_ssh_host_key: str = ""
@@ -78,18 +77,10 @@ class Settings:
         end = int(os.getenv("ROUTER_SUPPORT_PORT_END", "22999"))
         if not 1024 <= start <= end <= 65535:
             raise RuntimeError("invalid reverse SSH port range")
-        migration_server_url = os.getenv(
-            "ROUTER_SUPPORT_MIGRATION_SERVER_URL", ""
-        ).strip()
-        migration_ssh_host = os.getenv(
-            "ROUTER_SUPPORT_MIGRATION_SSH_HOST", ""
-        ).strip()
-        migration_ssh_host_key = os.getenv(
-            "ROUTER_SUPPORT_MIGRATION_SSH_HOST_KEY", ""
-        ).strip()
-        migration_ssh_port = int(
-            os.getenv("ROUTER_SUPPORT_MIGRATION_SSH_PORT", "0")
-        )
+        migration_server_url = os.getenv("ROUTER_SUPPORT_MIGRATION_SERVER_URL", "").strip()
+        migration_ssh_host = os.getenv("ROUTER_SUPPORT_MIGRATION_SSH_HOST", "").strip()
+        migration_ssh_host_key = os.getenv("ROUTER_SUPPORT_MIGRATION_SSH_HOST_KEY", "").strip()
+        migration_ssh_port = int(os.getenv("ROUTER_SUPPORT_MIGRATION_SSH_PORT", "0"))
         if migration_server_url:
             if not migration_server_url.startswith("https://"):
                 raise RuntimeError("migration server URL must use HTTPS")
@@ -115,24 +106,20 @@ class Settings:
             authorized_keys_file=Path(
                 os.getenv("ROUTER_SUPPORT_AUTHORIZED_KEYS", "data/authorized_keys")
             ),
-            support_private_key=Path(
-                os.getenv("ROUTER_SUPPORT_SUPPORT_KEY", "data/support_key")
-            ),
+            support_private_key=Path(os.getenv("ROUTER_SUPPORT_SUPPORT_KEY", "data/support_key")),
             support_public_key=Path(
                 os.getenv("ROUTER_SUPPORT_SUPPORT_PUBLIC_KEY", "data/support_key.pub")
             ),
             public_base_domain=_required("ROUTER_SUPPORT_PUBLIC_DOMAIN"),
-            support_session_seconds=int(
-                os.getenv("ROUTER_SUPPORT_SESSION_SECONDS", "3600")
-            ),
-            heartbeat_timeout_seconds=int(
-                os.getenv("ROUTER_SUPPORT_HEARTBEAT_TIMEOUT", "90")
-            ),
+            support_session_seconds=int(os.getenv("ROUTER_SUPPORT_SESSION_SECONDS", "3600")),
+            heartbeat_timeout_seconds=int(os.getenv("ROUTER_SUPPORT_HEARTBEAT_TIMEOUT", "90")),
             panel_allowed_networks=_panel_networks(),
             ip_lookup_url=_ip_lookup_url(),
+            migration_relay=bool(
+                migration_server_url and os.getenv("ROUTER_SUPPORT_MIGRATION_RELAY") == "1"
+            ),
             migration_server_url=migration_server_url,
             migration_ssh_host=migration_ssh_host,
             migration_ssh_host_key=migration_ssh_host_key,
             migration_ssh_port=migration_ssh_port,
         )
-

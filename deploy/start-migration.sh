@@ -3,6 +3,10 @@ set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "Run as root" >&2; exit 1; }
 ENV_FILE="/etc/router-support/backend.env"
+if [ -e /etc/router-support/migration-pause ] || grep -q '^ROUTER_SUPPORT_MIGRATION_RELAY=1$' "$ENV_FILE"; then
+    echo "Managed transfer detected. Check routersupport-server migrate status." >&2
+    exit 1
+fi
 usage() {
     echo "usage: $0 --server-url https://new-panel --ssh-host host --ssh-port port [--ssh-host-key 'ssh-ed25519 ...'] [--allow-legacy]" >&2
     exit 2

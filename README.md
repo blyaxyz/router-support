@@ -4,7 +4,7 @@
 SSH-туннель к серверу, поэтому на стороне клиента не нужны публичный IP, проброс портов
 или дополнительное тяжёлое ПО.
 
-[Рабочая панель 2026.12.26.7](docs/WORKSPACE.md) описывает роли и 2FA, графики,
+[Рабочая панель 2026.12.26.8](docs/WORKSPACE.md) описывает роли и 2FA, графики,
 клиентскую базу, диагностику, восстановление, подписи релизов и очередь обновлений.
 Telegram в эту сборку не входит.
 
@@ -206,29 +206,18 @@ sudo ./deploy/uninstall-server.sh
 
 ## 5. Перенос на другой сервер
 
-Перенос сохраняет UUID, заметки, reverse-порты, device-токены и ключи. На старом VPS
-сначала обновите доступные агенты и создайте согласованный архив без остановки API:
+Установите ту же версию Router Support на чистый VPS с новым IP и отдельным
+HTTPS-адресом. В разделе «Переезд» проверьте готовность агентов. Завершите сессии
+поддержки и обновления.
 
-```sh
-sudo /opt/router-support/deploy/update-router-agents.sh
-sudo /opt/router-support/deploy/export-migration.sh
-```
+1. На новом VPS выполните `sudo routersupport-server migrate prepare`.
+2. На старом выполните `sudo routersupport-server migrate send`. Вставьте код,
+   укажите администратора SSH и подтвердите адрес назначения.
+3. На новом VPS проверьте `sudo routersupport-server migrate status` и раздел «Переезд».
 
-Установите проект на новом VPS, безопасно передайте архив и выберите при повторном
-запуске bootstrap пункт `Import migration archive`. После проверки HTTPS и SSH
-включите переключение на старом VPS:
-
-```sh
-sudo /opt/router-support/deploy/start-migration.sh \
-  --server-url https://NEW_PANEL \
-  --ssh-host NEW_SSH_HOST --ssh-port NEW_SSH_PORT
-```
-
-Роутеры сохранят новый API и SSH endpoint при очередном heartbeat. Прогресс на новом
-VPS показывает `migration-status.sh`. После перехода доступных устройств выполните на
-старом VPS `finalize-migration.sh`, но оставьте старый HTTPS API на запасной период для
-роутеров, которые были выключены. До финализации перенос отменяет
-`cancel-migration.sh`.
+Во время передачи API приостанавливается. Оставьте старый HTTPS доступным для
+выключенных роутеров до их первого ответа на новом VPS.
+[Подготовка, восстановление и ручной перенос](docs/OPERATIONS.md#переезд-на-другой-vps).
 
 ## 6. Как устроен доступ
 

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 
 from backend import __version__
 from backend.access import LoginAttemptLimiter, PanelAccessMiddleware
-from backend.api import accounts, fleet, maintenance
+from backend.api import accounts, fleet, maintenance, migration
 from backend.api.auth import router as auth_router
 from backend.api.inventory import router as inventory_router
 from backend.api.logs import router as logs_router
@@ -65,6 +65,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         database.initialize()
+        if configured.migration_relay:
+            yield
+            await support_proxy_client.aclose()
+            return
         session_manager.reap_orphan_support_processes()
         session_manager.mark_interrupted_sessions()
         await asyncio.to_thread(monitor, session_manager)
@@ -114,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(accounts.router)
     app.include_router(fleet.router)
     app.include_router(maintenance.router)
+    app.include_router(migration.router)
     app.include_router(updates_router)
     app.include_router(auth_router)
     app.include_router(logs_router)
@@ -134,7 +139,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/healthz", tags=["system"])
     def healthcheck():
-        return {"status": "ok"}
+        marker = Path("/etc/router-support/migration-proof")
+        result = {"status": "ok"}
+        if marker.is_file():
+            result["migration"] = marker.read_text().strip()
+        return result
 
     frontend = Path(__file__).resolve().parent.parent / "frontend"
     if frontend.is_dir():

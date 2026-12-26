@@ -2,6 +2,10 @@
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "Run as root" >&2; exit 1; }
 ENV_FILE="/etc/router-support/backend.env"
+if [ -e /etc/router-support/migration-pause ] || grep -q '^ROUTER_SUPPORT_MIGRATION_RELAY=1$' "$ENV_FILE"; then
+    echo "Managed transfer detected. Check routersupport-server migrate status." >&2
+    exit 1
+fi
 temporary="$(mktemp /tmp/router-support-env.XXXXXX)"
 trap 'rm -f "$temporary"' EXIT INT TERM
 grep -v '^ROUTER_SUPPORT_MIGRATION_' "$ENV_FILE" >"$temporary"
