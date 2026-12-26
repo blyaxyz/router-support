@@ -25,11 +25,13 @@ trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 [ "$(wc -c <"$tmp")" -eq SIZE ] && sh -n "$tmp" || exit 1
 chmod 0755 "$tmp"
-rm -f router-support.rollback
-echo 'JOB_RECEIPT' > router-support.pending
-cp -p router-support "$tmp.old"
-mv "$tmp.old" router-support.previous
-mv "$tmp" router-support || { rm -f router-support.previous; exit 1; }
+# Reserve .previous exclusively, including against a simultaneous local update.
+ln router-support router-support.previous
+if ! (rm -f router-support.rollback && echo 'JOB_RECEIPT' > router-support.pending &&
+      mv "$tmp" router-support); then
+    rm -f router-support.previous router-support.pending
+    exit 1
+fi
 """
 RESTART = "/etc/init.d/router-support restart"
 READ_RECEIPT = "cat /usr/sbin/router-support.rollback 2>/dev/null || true"

@@ -772,6 +772,7 @@ sshd -t
 apache2ctl configtest
 systemctl daemon-reload
 systemctl enable --now router-support.service
+install -D -m 0755 "$INSTALL_ROOT/deploy/routersupport-server" /usr/local/bin/routersupport-server
 bash "$INSTALL_ROOT/deploy/setup-backups.sh"
 systemctl enable --now ssh.service
 if ! systemctl restart apache2; then

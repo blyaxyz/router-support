@@ -14,7 +14,7 @@ KEY_FILE="$CONFIG_DIR/id_router_support"
 KNOWN_HOSTS="/root/.ssh/known_hosts"
 TUNNEL_PID=""
 TUNNEL_CONNECTED="false"
-AGENT_VERSION="2026.12.26.3"
+AGENT_VERSION="2026.12.26.4"
 NOTIFIED_VERSION=""
 HTTP_RESPONSE=""
 
@@ -390,7 +390,7 @@ notify_update() {
         ''|*[!0-9.]*) return 0 ;;
     esac
     if [ "$available" != "$AGENT_VERSION" ] && [ "$available" != "$NOTIFIED_VERSION" ]; then
-        log "Agent update available: $AGENT_VERSION -> $available. Open Updates in the support panel."
+        log "Agent update available: $AGENT_VERSION -> $available. Run routersupport-client or open Updates in the support panel."
         NOTIFIED_VERSION="$available"
     fi
 }
@@ -652,6 +652,10 @@ run_heartbeat_loop() {
             fi
             if [ "$TUNNEL_CONNECTED" = "true" ]; then
                 if [ -f /usr/sbin/router-support.previous ] && [ "$(/usr/sbin/router-support version)" = "$AGENT_VERSION" ]; then
+                    # A panel rollout replaces only the executable. Add the command once healthy.
+                    if [ ! -e /usr/sbin/routersupport-client ]; then
+                        ln -s router-support /usr/sbin/routersupport-client 2>/dev/null || true
+                    fi
                     rm -f /usr/sbin/router-support.previous /usr/sbin/router-support.pending
                 fi
                 if [ "$tunnel_state" != "connected" ]; then
@@ -706,6 +710,111 @@ verify_connection() {
     echo "  /usr/sbin/router-support verify" >&2
     return 1
 }
+
+release_download() (
+    # Limit temporary storage on small routers, including when using BusyBox wget.
+    ulimit -f 2048
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 8 --max-time 60 "$1" -o "$2"
+    elif command -v uclient-fetch >/dev/null 2>&1; then
+        uclient-fetch -q -O "$2" "$1"
+    else
+        wget -q -T 60 -O "$2" "$1"
+    fi
+)
+
+latest_client_release() {
+    # GitHub's unauthenticated feed excludes drafts. Keep the two arrays aligned.
+    jsonfilter -i "$work/feed" -e '@[*].prerelease' > "$work/pre" || return 1
+    jsonfilter -i "$work/feed" -e '@[*].tag_name' > "$work/tags" || return 1
+    awk -F '[.]' -v current="$AGENT_VERSION" '
+        function newer(a,b, x,y,i) {
+            split(a,x,/[.]/); split(b,y,/[.]/)
+            for (i=1;i<=4;i++) if (x[i]+0 != y[i]+0) return x[i]+0 > y[i]+0
+            return 0
+        }
+        FILENAME==ARGV[1] { stable[FNR]=($0=="false"); count=FNR; next }
+        stable[FNR] && /^(v|openwrt-agent-)[0-9][0-9][0-9][0-9]\.[0-9][0-9]?\.[0-9][0-9]?\.[0-9]+$/ {
+            tag=$0; sub(/^(v|openwrt-agent-)/,"")
+            if (length($4)<=6 && (!best || newer($0,best))) { best=$0; selected=tag }
+        }
+        END {
+            if (!selected || FNR!=count) exit 1
+            if (newer(best,current)) print selected
+        }' "$work/pre" "$work/tags"
+}
+
+client_update() (
+    action="${1:-ask}"
+    case "$action" in
+        version) echo "$AGENT_VERSION"; exit 0 ;;
+        help|-h|--help) echo "routersupport-client [check|update|version]"; exit 0 ;;
+        ask|check|update) ;;
+        *) echo "routersupport-client [check|update|version]" >&2; exit 2 ;;
+    esac
+    [ "$(id -u)" = 0 ] || { echo "Запустите от root." >&2; exit 1; }
+    work="$(mktemp -d /tmp/routersupport-client.XXXXXX)"
+    trap 'rm -rf "$work"' EXIT
+    repo=blyaxyz/router-support
+    echo "Агент $AGENT_VERSION"
+    release_download "https://api.github.com/repos/$repo/releases?per_page=30" "$work/feed"
+    tag="$(latest_client_release)" || { echo "Не удалось определить релиз агента." >&2; exit 1; }
+    [ -n "$tag" ] || { echo "Обновление не требуется."; exit 0; }
+    version="${tag#openwrt-agent-}"
+    version="${version#v}"
+    echo "Доступно обновление $tag"
+    [ "$action" != check ] || exit 0
+    if [ "$action" = ask ]; then
+        printf 'Установить обновление и перезапустить агент? SSH может отключиться. [y/N] '
+        IFS= read -r answer || exit 0
+        case "$answer" in y|Y|yes|Yes|д|Д|да|Да) ;; *) exit 0 ;; esac
+    fi
+    command -v openssl >/dev/null || {
+        echo "Для проверки подписи установите openssl-util (OpenSSL 3+) или обновите агент из панели." >&2
+        exit 1
+    }
+    service=/etc/init.d/router-support
+    target=/usr/sbin/router-support
+    grep -q 'router-support.previous' "$service" || {
+        echo "Сначала обновите службу procd через openwrt-agent/update.sh." >&2; exit 1
+    }
+    url="https://github.com/$repo/releases/download/$tag/router-support"
+    release_download "$url.sig" "$work/sig"
+    release_download "$url" "$work/agent"
+    cat > "$work/public.pem" <<'KEY'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEANoqUHHKZm1ZXtQ4HD0NVRMMcEbvQSV2WRVV2/UsbdGg=
+-----END PUBLIC KEY-----
+KEY
+    { printf '%s\n' "$tag"; cat "$work/agent"; } > "$work/signed"
+    openssl pkeyutl -verify -pubin -inkey "$work/public.pem" -rawin \
+        -in "$work/signed" -sigfile "$work/sig" || {
+        echo "Подпись не подтверждена. Требуется OpenSSL 3+ с Ed25519." >&2; exit 1
+    }
+    sh -n "$work/agent"
+    grep -Fxq "AGENT_VERSION=\"$version\"" "$work/agent" || {
+        echo "Версия агента не соответствует тегу." >&2; exit 1
+    }
+    # The existing procd watchdog restores .previous if the new agent cannot connect.
+    stage="$(mktemp "$target.new.XXXXXX")"
+    trap 'rm -rf "$work"; rm -f "$stage"' EXIT
+    cp "$work/agent" "$stage"
+    chmod 0755 "$stage"
+    [ "$("$target" version)" = "$AGENT_VERSION" ] && [ ! -e "$target.previous" ] || {
+        echo "Агент уже обновляется. Повторите проверку позже." >&2; exit 1
+    }
+    ln "$target" "$target.previous"
+    rm -f "$target.pending" "$target.rollback"
+    mv -f "$stage" "$target" || { rm -f "$target.previous"; exit 1; }
+    "$service" restart
+    "$target" verify 15
+)
+
+if [ "${0##*/}" = routersupport-client ]; then
+    [ "$#" -le 1 ] || { echo "routersupport-client [check|update|version]" >&2; exit 2; }
+    client_update "$@"
+    exit 0
+fi
 
 if [ "${1:-}" = version ]; then
     echo "$AGENT_VERSION"

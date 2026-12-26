@@ -80,6 +80,9 @@ if [ -n "$SSH_HOST" ]; then
 fi
 
 rm -f /etc/init.d/router-support
+if [ "$(readlink /usr/sbin/routersupport-client 2>/dev/null || true)" = router-support ]; then
+    rm -f /usr/sbin/routersupport-client
+fi
 rm -f /usr/sbin/router-support
 rm -f /usr/sbin/router-support-uninstall
 rm -f /usr/sbin/router-support.pending /usr/sbin/router-support.rollback /usr/sbin/router-support.previous

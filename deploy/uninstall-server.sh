@@ -73,7 +73,7 @@ if [ -n "$TELEMT_CONFIG" ] && [[ "$TELEMT_CONFIG" = /* ]] && \
     rm -f "$TELEMT_CONFIG.router-support-backup"
 fi
 
-rm -f /etc/ssh/sshd_config.d/router-support.conf \
+rm -f /usr/local/bin/routersupport-server /etc/ssh/sshd_config.d/router-support.conf \
     /etc/tmpfiles.d/router-support-sshd.conf \
     /etc/systemd/system/router-support-backup.{service,timer} \
     /etc/systemd/system/router-support.service \

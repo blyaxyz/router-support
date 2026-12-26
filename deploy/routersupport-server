@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+
+root=/opt/router-support
+cd "$root"
+exec "$root/.venv/bin/python" -Es -m backend.update_cli "$@"

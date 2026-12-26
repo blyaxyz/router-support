@@ -28,6 +28,9 @@ install_agent_file() {
 install_agent_file "$SOURCE_DIR/files/router-support" /usr/sbin/router-support
 install_agent_file "$SOURCE_DIR/files/router-support.init" /etc/init.d/router-support
 install_agent_file "$SOURCE_DIR/uninstall.sh" /usr/sbin/router-support-uninstall
+if [ ! -e /usr/sbin/routersupport-client ]; then
+    ln -s router-support /usr/sbin/routersupport-client
+fi
 
 /etc/init.d/router-support enable
 /etc/init.d/router-support restart

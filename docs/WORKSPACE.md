@@ -1,4 +1,4 @@
-# Router Support 2026.12.26.3
+# Router Support 2026.12.26.4
 
 ## Первый запуск
 
@@ -149,7 +149,7 @@ VPS и архивов. Публичный ключ из вывода помес�
 Сначала убедитесь, что номер совпадает с версией сервера и агента.
 
 ```sh
-tag=v2026.12.26.3
+tag=v2026.12.26.4
 out=$(mktemp -d)
 ./scripts/package-release.sh "$out/router-support-release.tar.gz"
 cp openwrt-agent/files/router-support "$out/router-support"
