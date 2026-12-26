@@ -103,7 +103,10 @@ esac
 
 
 def test_client_release_and_confirmation(tmp_path, client):
-    assert client("version").stdout.strip() == __version__
+    assert (
+        client("version").stdout.strip()
+        == subprocess.check_output(["sh", str(AGENT), "version"], text=True).strip()
+    )
     assert "openwrt-agent-2099.1.1.10" in client("check").stdout
     assert client(answer="n\n").returncode == 0
     assert not (tmp_path / "service-action").exists()

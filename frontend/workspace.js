@@ -680,21 +680,154 @@ async function accessPage() {
     })
   );
 }
-async function sessionsPage() {
-  const panel = block(page('Сессии', 'Сессии'), 'Последние подключения');
-  refreshPage = sessionsPage;
-  const rows = await api('/api/sessions');
-  grid(
-    panel,
-    ['Роутер', 'Начало', 'Окончание', 'Статус', ''],
-    rows.map((s) => [
-      s.name,
-      new Date(s.started_at).toLocaleString('ru'),
-      new Date(s.ended_at || s.expires_at).toLocaleString('ru'),
-      s.status,
-      action('Открыть', () => devicePage(s.uuid)),
-    ])
+function sessionRow(s, expanded) {
+  const active = s.status === 'active';
+  const end = s.ended_at || s.expires_at;
+  const row = node('details', '', 'session-row');
+  row.dataset.id = s.id;
+  row.open = expanded.has(String(s.id));
+  const summary = node('summary');
+  const label = { active: 'Активна', stopped: 'Завершена', failed: 'Ошибка' }[s.status];
+  const start = new Date(s.started_at).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' });
+  summary.append(
+    node('span', '№' + s.id, 'session-number'),
+    node('strong', s.name),
+    node('time', start),
+    node('span', duration(s.started_at, active ? Date.now() : Date.parse(end)), 'session-duration'),
+    node('span', label, 'session-state ' + s.status)
   );
+  const detail = node('div', '', 'session-detail');
+  detail.append(
+    node('span', 'Начало · ' + new Date(s.started_at).toLocaleString('ru')),
+    node('span', (active ? 'Истекает · ' : 'Окончание · ') + new Date(end).toLocaleString('ru')),
+    action('Открыть роутер', () => devicePage(s.uuid))
+  );
+  if (admin()) detail.append(action('Журнал сессии', () => openJournal(s.uuid, String(s.id))));
+  row.append(summary, detail);
+  return row;
+}
+
+async function sessionsPage() {
+  const root = page('Сессии', 'Сессии');
+  const active = block(root);
+  active.hidden = true;
+  const panel = block(root);
+  panel.classList.add('session-history');
+  const tools = node('div', '', 'session-tools');
+  const search = node('input');
+  search.type = 'search';
+  search.maxLength = 128;
+  search.placeholder = 'Роутер, UUID или #номер';
+  search.setAttribute('aria-label', 'Поиск по истории сессий');
+  const status = choice([
+    ['', 'Все статусы'],
+    ['stopped', 'Завершённые'],
+    ['failed', 'С ошибкой'],
+  ]);
+  status.setAttribute('aria-label', 'Статус сессии');
+  const size = choice(
+    [5, 10, 20, 50].map((n) => [n, 'По ' + n]),
+    matchMedia('(max-width: 600px)').matches ? 5 : 10
+  );
+  size.setAttribute('aria-label', 'Сессий на странице');
+  tools.append(node('h3', 'История'), search, status, size);
+  const rows = node('div', '', 'session-rows');
+  const pager = node('div', '', 'session-pager');
+  const info = node('span', '', 'session-info');
+  info.setAttribute('role', 'status');
+  const nav = node('div', '', 'session-nav');
+  pager.append(info, nav);
+  panel.append(tools, rows, pager);
+  let pageNumber = 1,
+    snapshot,
+    revision = 0,
+    debounce;
+  async function load(target = pageNumber, scroll = false) {
+    if (!root.isConnected) return;
+    const id = ++revision;
+    const params = new URLSearchParams({
+      page: target,
+      size: size.value,
+      q: search.value.trim(),
+      status: status.value,
+    });
+    if (target > 1 && snapshot != null) params.set('snapshot', snapshot);
+    panel.setAttribute('aria-busy', 'true');
+    try {
+      const data = await api('/api/sessions?' + params);
+      if (id !== revision || !root.isConnected) return;
+      const expanded = new Set(
+        [...root.querySelectorAll('.session-row[open]')].map((r) => r.dataset.id)
+      );
+      active.hidden = !data.active.length;
+      active.replaceChildren(
+        node('h3', 'Сейчас активны · ' + data.active.length),
+        ...data.active.map((s) => sessionRow(s, expanded))
+      );
+      snapshot = data.snapshot;
+      pageNumber = data.page;
+      const first = (pageNumber - 1) * Number(size.value);
+      info.textContent = data.total
+        ? first + 1 + '–' + (first + data.items.length) + ' из ' + data.total
+        : 'Нет записей';
+      rows.replaceChildren(...data.items.map((s) => sessionRow(s, expanded)));
+      if (!data.total)
+        rows.append(
+          node(
+            'p',
+            params.get('q') || status.value
+              ? 'Нет сессий по этим условиям.'
+              : 'Завершённых сессий пока нет.'
+          )
+        );
+      nav.replaceChildren();
+      function link(label, n, title) {
+        const button = action(label, () => load(n, true));
+        button.disabled = n < 1 || n > data.pages || n === pageNumber;
+        if (title) button.setAttribute('aria-label', title);
+        else if (n === pageNumber) button.setAttribute('aria-current', 'page');
+        nav.append(button);
+      }
+      if (data.pages > 1) {
+        link('‹', pageNumber - 1, 'Предыдущая страница');
+        const visible = [1, pageNumber - 1, pageNumber, pageNumber + 1, data.pages];
+        let last = 0;
+        for (const n of visible) {
+          if (n <= last || n > data.pages) continue;
+          if (n > last + 1) nav.append(node('span', '…'));
+          link(String(n), n);
+          last = n;
+        }
+        link('›', pageNumber + 1, 'Следующая страница');
+      }
+      if (scroll) {
+        rows.scrollTop = 0;
+        if (panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: 'start' });
+      }
+    } catch (error) {
+      if (id === revision && root.isConnected) {
+        info.textContent = error.message;
+        nav.replaceChildren(action('Повторить', () => load(target)));
+      }
+    } finally {
+      if (id === revision) panel.removeAttribute('aria-busy');
+    }
+  }
+  function reset() {
+    clearTimeout(debounce);
+    snapshot = null;
+    rows.scrollTop = 0;
+    pageNumber = 1;
+    return load();
+  }
+  search.oninput = () => {
+    revision++;
+    clearTimeout(debounce);
+    debounce = setTimeout(reset, 250);
+  };
+  status.onchange = size.onchange = reset;
+  refreshPage = () => load();
+  await load();
 }
 async function updatePage() {
   const root = page('Обновления', 'Обновления');

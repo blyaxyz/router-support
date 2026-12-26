@@ -290,9 +290,10 @@ def test_release_tools_roundtrip(tmp_path):
     script = [sys.executable, "scripts/release-signature.py"]
     key = str(tmp_path / "local-test-key")
     public = subprocess.check_output([*script, "init", "--key", key], text=True).strip()
-    from backend import __version__
-
-    tag = f"v{__version__}"
+    version = subprocess.check_output(
+        ["sh", "openwrt-agent/files/router-support", "version"], text=True
+    ).strip()
+    tag = f"openwrt-agent-{version}"
     artifact = tmp_path / "router-support"
     artifact.write_bytes(Path("openwrt-agent/files/router-support").read_bytes())
     common = ["--tag", tag, "--file", str(artifact)]
@@ -539,3 +540,50 @@ def test_journal_distinguishes_ssh_errors_from_repeat_attempts(site, monkeypatch
     assert rows["total"] == 2
     assert "reason=timeout" in rows["items"][0]["message"]
     assert client.get("/api/logs/search?cause=forward", headers=ADMIN).json()["total"] == 1
+
+
+def test_session_paging_filters_and_scope(site):
+    client, state, _ = site
+    url = "/api/sessions"
+    insert = """INSERT INTO support_sessions
+        (router_id,started_at,expires_at,ended_at,status,token_digest,web_port,v2raya_port,nfqws2_port)
+        VALUES (?, '2026-01-01T10:00:00+00:00', '2099-01-01T11:00:00+00:00', ?, ?, 'test',31011,31012,31013)"""
+    end = "2026-01-01T11:00:00+00:00"
+    with state.database.connect() as db:
+        db.execute("UPDATE routers SET name='Офис' WHERE id=1")
+        db.executemany(
+            insert,
+            [(1 if i < 15 else 2, end, "failed" if i % 5 == 0 else "stopped") for i in range(125)],
+        )
+        db.execute(insert, (2, None, "active"))
+
+    def history(page=1, **params):
+        res = client.get(url, params={"page": page, **params}, headers=ADMIN)
+        assert res.is_success, res.text
+        return res.json()
+
+    assert len(client.get(url, headers=ADMIN).json()) == 100
+    first = history()
+    assert first["total"] == 125 and first["pages"] == 13 and first["active"][0]["id"] == 126
+    assert [r["id"] for r in first["items"]] == list(range(125, 115, -1))
+    assert history(999)["page"] == 13 and len(history(13)["items"]) == 5
+    assert history(q="офис")["total"] == 15
+    assert history(q="#12")["items"][0]["id"] == 12
+    assert history(status="failed")["total"] == 25
+    assert history(status="stopped", size=20)["pages"] == 5
+    assert history(q="missing")["items"] == []
+    assert client.get(url + "?page=1&size=100", headers=ADMIN).status_code == 422
+    with state.database.connect() as db:
+        db.execute(insert, (2, end, "stopped"))
+    assert history(2, snapshot=first["snapshot"])["items"][0]["id"] == 115
+    assert history()["total"] == 126
+    user = client.post(
+        "/api/accounts",
+        headers=ADMIN,
+        json={"name": "reader", "role": "observer", "scope": UUID, "hours": 1},
+    ).json()
+    headers = {"Authorization": "Bearer " + user["token"], "X-OTP": pyotp.TOTP(user["otp"]).now()}
+    assert client.post("/api/auth/login", headers=headers).is_success
+    scoped = client.get(url + "?page=2").json()
+    assert scoped["total"] == 15 and scoped["active"] == []
+    assert len(scoped["items"]) == 5 and all(s["uuid"] == UUID for s in scoped["items"])

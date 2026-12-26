@@ -53,6 +53,31 @@ const { chromium } = require('playwright-core'),
             path: path.join(process.cwd(), 'frontend', p === '/' ? 'index.html' : p),
           });
         let json = [];
+        if (p === '/api/sessions') {
+          const page = Number(u.searchParams.get('page')),
+            size = Number(u.searchParams.get('size'));
+          const example = {
+            uuid: r.uuid,
+            name: r.name,
+            started_at: new Date(Date.now() - 120000).toISOString(),
+            expires_at: new Date(Date.now() + 3600000).toISOString(),
+          };
+          const total = u.searchParams.get('status') === 'failed' ? 1 : 125;
+          const items = Array.from({ length: Math.min(size, total - (page - 1) * size) }, (_, i) => ({
+            ...example,
+            id: total - (page - 1) * size - i,
+            status: i ? 'stopped' : 'failed',
+            ended_at: new Date().toISOString(),
+          }));
+          json = {
+            active: [{ ...example, id: 126, status: 'active' }],
+            items,
+            page,
+            total,
+            pages: Math.ceil(total / size),
+            snapshot: 125,
+          };
+        }
         if (p === '/api/logs/search') {
           logQueries.push(Object.fromEntries(u.searchParams));
           const event = {
@@ -198,6 +223,28 @@ const { chromium } = require('playwright-core'),
       assert(
         await page.locator('.monitor-groups').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
       );
+      await click('Сессии');
+      const history = page.locator('.session-history');
+      const pageSize = width <= 600 ? 5 : 10;
+      await page.locator('.session-state.active').waitFor();
+      assert.equal(await history.locator('details').count(), pageSize);
+      await page.getByLabel('Следующая страница').click();
+      await history.locator('[aria-current=page]').filter({ hasText: '2' }).waitFor();
+      const session = history.locator('details[data-id="' + (125 - pageSize) + '"]');
+      await session.locator('summary').click();
+      await page.evaluate(async () => await loadRouters());
+      assert(await session.locator('.session-detail').isVisible());
+      assert(
+        await history.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        'session overflow ' + width
+      );
+      await session.getByText('Журнал сессии').click();
+      await event.waitFor();
+      assert.equal(await journal.locator('#journal-session').inputValue(), String(125 - pageSize));
+      await journal.locator('#logs-close').click();
+      await page.getByLabel('Статус сессии').selectOption('failed');
+      await history.getByText('1–1 из 1').waitFor();
+      assert.equal(await history.locator('details').count(), 1);
       await click('Устройства');
       await click('Office East');
       await page.waitForSelector('canvas');

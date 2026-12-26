@@ -343,19 +343,19 @@ const openJournal = (() => {
     clearTimeout(debounce);
     revision++;
   });
-  function reset(uuid = '') {
+  function reset(uuid = '', session = '') {
     level = '';
     previous = null;
     el('context').hidden = true;
-    setFields({ device: uuid });
+    setFields({ device: uuid, session });
     load();
   }
   el('reset').onclick = () => reset();
   byId('open-logs').onclick = () => openJournal();
-  return (uuid = '') => {
+  return (uuid = '', session = '') => {
     if (!admin()) return;
     dialog.showModal();
-    reset(uuid);
+    reset(uuid, session);
     clearInterval(timer);
     timer = setInterval(checkNew, 5000);
   };
