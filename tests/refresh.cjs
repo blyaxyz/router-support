@@ -191,9 +191,10 @@ const { chromium } = require('playwright-core'),
       });
       await page.routeWebSocket('wss://panel.test/**', (ws) => {
         ws.onMessage((m) => {
-          if (typeof m === 'string') ws.send(m);
+          if (m === '\r') ws.send('\nroot@RouteRich:~# ');
+          else if (typeof m === 'string') ws.send(m);
         });
-        ws.send('Router test');
+        ws.send('BusyBox v1.36.1\n██████╗\r\nRouteRich 24.10.6\nroot@RouteRich:~# ');
       });
       await page.goto('https://panel.test/');
       await page.waitForSelector('.router-card');
@@ -253,6 +254,28 @@ const { chromium } = require('playwright-core'),
       assert(await card.locator('.notes').isVisible());
       await card.locator('.terminal-link').first().click();
       await page.getByText('Подключено', { exact: true }).waitFor();
+      await page.evaluate(() => selectedTab.terminal.focus());
+      for (let i = 0; i < 5; i++) await page.keyboard.press('Enter');
+      await page.waitForFunction(() => selectedTab.terminal.buffer.active.cursorY >= 8);
+      const lines = await page.evaluate(() => {
+        const buf = selectedTab.terminal.buffer.active;
+        return Array.from({ length: 9 }, (_, i) => buf.getLine(i).translateToString(true).trimEnd());
+      });
+      assert.deepEqual(lines, [
+        'BusyBox v1.36.1',
+        '██████╗',
+        'RouteRich 24.10.6',
+        ...Array(6).fill('root@RouteRich:~#'),
+      ]);
+      const cursor = await page.evaluate(async () => {
+        const terminal = selectedTab.terminal;
+        const write = (data) => new Promise((resolve) => terminal.write(data, resolve));
+        await write('\x1b[?1049h\x1b[Habc\n');
+        const col = terminal.buffer.active.cursorX;
+        await write('\x1b[?1049l\n');
+        return [col, terminal.buffer.active.cursorX];
+      });
+      assert.deepEqual(cursor, [3, 0]);
       await click('+ Вкладка');
       await click('A+');
       assert.equal(await page.locator('#tabs span').count(), 2);

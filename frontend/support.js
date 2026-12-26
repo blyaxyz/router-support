@@ -201,10 +201,15 @@ function openTerminal(router) {
     fontSize: matchMedia('(max-width: 600px)').matches ? 12 : 14,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
     lineHeight: 1.18,
+    convertEol: true,
     cursorStyle: 'bar',
     cursorBlink: true,
     scrollback: 3000,
     theme: { background: '#060c10', foreground: '#d9efe9', cursor: '#87f5cf' },
+  });
+  // Some shells still emit bare LF. Keep cursor control native in full-screen apps.
+  terminal.buffer.onBufferChange((buffer) => {
+    terminal.options.convertEol = buffer.type === 'normal';
   });
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);

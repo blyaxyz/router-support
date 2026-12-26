@@ -1,3 +1,4 @@
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -37,6 +38,27 @@ def panel(tmp_path, monkeypatch):
                 (now.isoformat(), (now + timedelta(hours=1)).isoformat()),
             )
         yield client, manager
+
+
+def test_terminal_ssh_pty_newlines(panel, monkeypatch):
+    client, manager = panel
+    # Model SSH copying the client's terminal attributes to the remote PTY.
+    shell = r"""
+import os, pty, termios
+master, slave = pty.openpty()
+termios.tcsetattr(slave, termios.TCSANOW, termios.tcgetattr(0))
+for _ in range(3):
+    assert os.read(0, 1) == b"\r"
+    os.write(slave, b"\nroot@RouteRich:~# ")
+    os.write(1, os.read(master, 128))
+"""
+    monkeypatch.setattr(manager, "terminal_spec", lambda uuid: (1, [sys.executable, "-c", shell]))
+    ticket = client.post(BASE + "/terminal/ticket", headers=AUTH).json()["ticket"]
+    with client.websocket_connect("/api/terminal/" + ticket) as ws:
+        for _ in range(3):
+            ws.send_text("\r")
+            assert ws.receive_text() == "\r\nroot@RouteRich:~# "
+        assert ws.receive()["type"] == "websocket.close"
 
 
 def test_terminal_survives_text_paste_and_binary_frames(panel, monkeypatch):

@@ -75,6 +75,11 @@ async def terminal_socket(websocket: WebSocket, ticket: str):
     # OpenSSH propagates local TTY resize signals to the remote PTY.
     master, slave = pty.openpty()
     tty.setraw(slave)
+    # OpenSSH copies stdin's terminal modes to the remote PTY. Keep keystrokes
+    # raw locally, but let the remote shell turn LF into CRLF on output.
+    modes = termios.tcgetattr(slave)
+    modes[1] |= termios.OPOST | termios.ONLCR
+    termios.tcsetattr(slave, termios.TCSANOW, modes)
     termios.tcsetwinsize(slave, (24, 80))
     try:
         process = await asyncio.create_subprocess_exec(
