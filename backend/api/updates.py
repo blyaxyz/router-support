@@ -1,11 +1,14 @@
 import time
 from uuid import UUID
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from backend import __version__
 from backend.auth import require_engineer
-from backend.event_log import log_job
+from backend.event_log import log_job, record_event
+from backend.services import server_update
 from backend.services.releases import supports_rollout
 from backend.services.rollout import public_key
 
@@ -16,12 +19,58 @@ router = APIRouter(
 
 @router.get("")
 async def status(request: Request):
-    return request.app.state.releases.status()
+    return with_installer(request.app.state.releases.status())
 
 
 @router.post("/check")
 async def check(request: Request):
-    return await request.app.state.releases.check()
+    return with_installer(await request.app.state.releases.check())
+
+
+def with_installer(info):
+    return {
+        **info,
+        "server_enabled": server_update.SOCKET.is_socket(),
+        "server_job": server_update.status(),
+    }
+
+
+class ServerRelease(BaseModel, extra="forbid"):
+    tag: str = Field(max_length=64)
+
+
+@router.post("/server", status_code=202)
+def upgrade_server(payload: ServerRelease, request: Request):
+    state = request.app.state
+    checker = state.releases
+    release = checker.latest.get("server")
+    if (
+        checker.error
+        or not release
+        or release.tag != payload.tag
+        or not release.newer_than(__version__)
+    ):
+        raise HTTPException(409, "Проверьте доступную версию сервера")
+    with state.database.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if server_update.running():
+            raise HTTPException(409, "Сервер уже обновляется")
+        if db.execute("SELECT 1 FROM support_sessions WHERE status='active' LIMIT 1").fetchone():
+            raise HTTPException(
+                409, "Завершите активные сессии поддержки перед обновлением сервера"
+            )
+        if db.execute(
+            "SELECT 1 FROM releases_queue WHERE status IN ('installing','verifying') LIMIT 1"
+        ).fetchone():
+            raise HTTPException(409, "Дождитесь завершения установки на роутере")
+        job = server_update.start(release.tag)
+    record_event(
+        state.database,
+        "info",
+        "update",
+        f"{request.state.actor['name']} запустил обновление сервера {release.tag}",
+    )
+    return job
 
 
 @router.get("/jobs")
@@ -72,6 +121,8 @@ def schedule(payload: Selection, request: Request):
                 if created.rowcount:
                     count += 1
                     log_job(db, created.lastrowid)
+    if count:
+        from_thread.run_sync(request.app.state.rollout_ready.set)
     return {"count": count}
 
 

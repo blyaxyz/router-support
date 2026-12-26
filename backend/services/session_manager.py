@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from backend.event_log import record_event
 from backend.schemas import SupportSessionResponse
 from backend.security import token_digest
+from backend.services import server_update
 
 # Reuse Uvicorn's configured logger so INFO diagnostics reach journald too.
 logger = logging.getLogger("uvicorn.error")
@@ -591,6 +592,8 @@ class SessionManager:
             # fixed TLS service hosts share one browser cookie, so allowing two
             # sessions could silently switch an existing tab to another router.
             connection.execute("BEGIN IMMEDIATE")
+            if server_update.running():
+                raise HTTPException(409, "Дождитесь обновления сервера")
             active = connection.execute(
                 """SELECT id, router_id FROM support_sessions
                    WHERE status = 'active' LIMIT 1"""

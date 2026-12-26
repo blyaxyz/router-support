@@ -24,6 +24,14 @@ const { chromium } = require('playwright-core'),
       };
       let active = true;
       const submissions = [];
+      const serverSubmissions = [];
+      let serverJob = null;
+      const server = {
+        tag: 'server-2099.1.1.1',
+        version: '2099.1.1.1',
+        url: 'https://example.test/release',
+        command: 'manual',
+      };
       const customers = Array.from({ length: 13 }, (_, i) => ({
         id: i + 1,
         name: 'Клиент ' + (i + 1),
@@ -157,7 +165,21 @@ const { chromium } = require('playwright-core'),
         if (p.endsWith('/ticket')) json = { ticket: 'test' };
         if (p.endsWith('/files')) json = { free: 34500000, files: [{ name: 'example', bytes: 12 }] };
         if (p === '/api/updates')
-          json = { installed: '2026.12.26.2', channel: 'Stable', interval_hours: 6 };
+          json = {
+            installed: '2026.12.26.2',
+            channel: 'Stable',
+            interval_hours: 6,
+            server_update: true,
+            server_enabled: true,
+            server,
+            server_job: serverJob,
+            agent: { version: r.agent_update, tag: r.agent_tag, command: 'manual', url: server.url },
+          };
+        if (p === '/api/updates/server') {
+          serverSubmissions.push(route.request().postDataJSON());
+          serverJob = { tag: server.tag, status: 'checking', detail: 'Проверяем выпуск' };
+          json = serverJob;
+        }
         if (p.endsWith('/jobs')) json = { configured: true, items: [] };
         if (p.endsWith('/jobs') && route.request().method() === 'POST') {
           submissions.push(route.request().postDataJSON());
@@ -246,6 +268,29 @@ const { chromium } = require('playwright-core'),
           .evaluate((el) => el.clientHeight > 200 && el.scrollWidth <= el.clientWidth + 1)
       );
       await page.locator('#terminal-close').click();
+      delete r.agent_job;
+      await page.evaluate(async () => await loadRouters());
+      await page.locator('#open-updates').click();
+      const releases = page.locator('#updates-dialog');
+      assert.equal(await releases.locator('code').count(), 0);
+      page.once('dialog', (d) => d.accept());
+      await releases.getByText('Обновить агентов · 3').click();
+      await page.locator('#server-controls button').waitFor();
+      assert.deepEqual(submissions[1], { routers: [r.uuid, 'test2', 'test3'], tag: r.agent_tag });
+      page.once('dialog', (d) => d.accept());
+      await page.locator('#server-controls button').click();
+      await page
+        .locator('#server-controls')
+        .getByText(/Проверяем выпуск/)
+        .waitFor();
+      assert.deepEqual(serverSubmissions, [{ tag: server.tag }]);
+      assert.equal(await page.locator('#server-controls button').count(), 0);
+      serverJob = { tag: server.tag, status: 'done', detail: 'Сервер обновлён' };
+      await page.evaluate(async () => await loadReleases());
+      await page
+        .locator('#server-controls')
+        .getByText(/Сервер обновлён/)
+        .waitFor();
       await page.locator('#nav').getByText('Мониторинг', { exact: true }).click();
       await page.locator('.monitor-tools input').fill('office');
       await page.evaluate(async () => await loadRouters());

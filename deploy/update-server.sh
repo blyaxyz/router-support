@@ -37,4 +37,5 @@ echo
 echo "Update complete"
 install -D -m 0755 "$INSTALL_ROOT/deploy/routersupport-server" /usr/local/bin/routersupport-server
 bash "$INSTALL_ROOT/deploy/setup-backups.sh"
+bash "$INSTALL_ROOT/deploy/setup-panel-update.sh"
 

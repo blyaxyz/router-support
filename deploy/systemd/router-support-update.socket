@@ -1,0 +1,14 @@
+[Unit]
+Description=Router Support signed server update requests
+
+[Socket]
+ListenStream=/run/router-support-update.sock
+SocketUser=root
+SocketGroup=router-tunnel
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

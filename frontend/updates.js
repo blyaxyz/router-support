@@ -1,13 +1,65 @@
-// Release metadata comes from the authenticated panel API. No installer is run here.
 let releaseStatus;
 let updateTarget;
+let serverTimer;
+function serverBusy(info) {
+  return ['checking', 'installing'].includes(info?.server_job?.status);
+}
+function serverControls(info) {
+  const box = node('div', '', 'server-controls');
+  box.setAttribute('role', 'status');
+  const job = info.server_job;
+  if (job) box.append(node('p', job.tag + ' · ' + job.detail, job.status));
+  if (!admin() || !info.server_update || info.error || serverBusy(info)) return box;
+  if (!info.server_enabled) {
+    box.append(
+      node('p', 'Служба обновлений недоступна. Проверьте router-support-update.socket на VPS.')
+    );
+    return box;
+  }
+  const release = info.server;
+  box.append(
+    action(
+      'Обновить сервер до ' + release.version,
+      async () => {
+        if (
+          !confirm(
+            'Установить ' +
+              release.version +
+              '? Сначала будет создана резервная копия. Во время перезапуска панель ненадолго отключится.'
+          )
+        )
+          return;
+        const job = await api('/api/updates/server', 'POST', { tag: release.tag });
+        releaseStatus.server_job = job;
+        renderReleaseSummary();
+        if (byId('updates-dialog').open) renderReleaseDialog();
+      },
+      ''
+    )
+  );
+  return box;
+}
 
 function renderReleaseSummary() {
   const info = releaseStatus;
   if (!info) return;
   const count = state.routers.filter((r) => r.agent_update).length;
   const summary = [];
-  if (info.server_update) summary.push('Сервер → ' + info.server.version);
+  clearTimeout(serverTimer);
+  if (serverBusy(info)) {
+    summary.push(info.server_job.detail);
+    serverTimer = setTimeout(() => loadReleases(), 3000);
+  } else if (info.server_job?.status === 'failed') summary.push('Ошибка обновления сервера');
+  const mount = document.getElementById('server-controls');
+  if (mount)
+    mount.replaceChildren(
+      node(
+        'p',
+        info.channel + ' · Сервер ' + info.installed + ' · Агент ' + (info.agent?.version || '—')
+      ),
+      serverControls(info)
+    );
+  if (info.server_update && !serverBusy(info)) summary.push('Сервер → ' + info.server.version);
   if (count) summary.push('Агенты к обновлению · ' + count);
   if (info.error) summary.push('Сбой проверки релизов');
   byId('release-summary').textContent = summary.join('   /   ') || 'Сервер ' + info.installed;
@@ -64,15 +116,16 @@ function renderReleaseDialog() {
   const server = releaseBlock(
     'Сервер · ' + info.installed,
     info.server_update && ready
-      ? 'Доступно обновление. Выполните команду на VPS после завершения поддержки.'
+      ? 'Доступна версия ' + info.server.version + '. Перед установкой завершите активные сессии.'
       : !ready
         ? 'Не удалось уточнить версию.'
         : info.server
           ? 'Более новой версии нет.'
           : 'Нет сведений о релизе сервера.',
     info.server,
-    info.server_update && ready
+    false
   );
+  server.append(serverControls(info));
   const description = target
     ? 'Установлено · ' + (target.agent_version || 'версия неизвестна')
     : 'Можно обновить · ' + items.length + ' / Версия неизвестна · ' + unknown;
@@ -86,40 +139,62 @@ function renderReleaseDialog() {
     target ? 'Агент · ' + target.name : 'Агенты OpenWrt',
     description + (offer && ready ? '. При перезапуске агента SSH временно отключится.' : ''),
     info.agent,
-    offer && ready
+    offer && ready && target && !target.managed_updates
   );
   if (offer && ready && admin() && target && !target.updates_configured) {
     agent.append(
       node(
         'p',
-        'Для установки одной кнопкой задайте публичный ключ ROUTER_SUPPORT_RELEASE_KEY в /etc/router-support/backend.env и перезапустите router-support.service.'
+        'Проверьте публичный ключ ROUTER_SUPPORT_RELEASE_KEY в /etc/router-support/backend.env и перезапустите router-support.service.'
       )
     );
   }
   if (offer && ready && admin() && target && !target.managed_updates) {
     agent.append(node('p', 'Сначала обновите агент и службу procd вручную до 2026.12.26.2 или новее.'));
-  } else if (
-    offer &&
-    ready &&
-    admin() &&
-    !info.agent.command &&
-    (!target || target.updates_configured)
-  ) {
-    agent.append(
-      action(
-        target ? 'Обновить агент' : 'Выбрать устройства',
-        async () => {
-          if (target) {
-            if (!confirm('Обновить агент на ' + target.name + ' после завершения активной поддержки?'))
+  } else if (offer && ready && admin()) {
+    const eligible = (target ? [target] : items).filter(
+      (r) => r.managed_updates && r.updates_configured && !r.agent_job && r.agent_tag === info.agent.tag
+    );
+    if (eligible.length && eligible.length <= 1000) {
+      const label =
+        eligible.length === 1
+          ? 'Обновить агент · ' + eligible[0].name
+          : 'Обновить агентов · ' + eligible.length;
+      agent.append(
+        action(
+          label,
+          async () => {
+            if (
+              !confirm(
+                'Установить агент ' +
+                  info.agent.version +
+                  ' на устройствах (' +
+                  eligible.length +
+                  ')? SSH временно отключится. Офлайн-роутеры будут ждать до 7 дней.'
+              )
+            )
               return;
-            await api('/api/updates/jobs', 'POST', { routers: [target.uuid], tag: info.agent.tag });
-          }
+            await api('/api/updates/jobs', 'POST', {
+              routers: eligible.map((r) => r.uuid),
+              tag: info.agent.tag,
+            });
+            byId('updates-dialog').close();
+            await loadRouters();
+            await updatePage();
+          },
+          ''
+        )
+      );
+    } else if (eligible.length > 1000)
+      agent.append(node('p', 'Выбирайте до 1000 устройств за один запуск.'));
+    else if (target?.agent_job) agent.append(node('p', 'Задание уже в очереди или выполняется.'));
+    if (!target)
+      agent.append(
+        action('Выбрать устройства', async () => {
           byId('updates-dialog').close();
           await updatePage();
-        },
-        ''
-      )
-    );
+        })
+      );
   }
   if (items.length && !target) {
     const filter = document.createElement('button');
@@ -152,6 +227,13 @@ async function loadReleases(manual = false) {
     renderReleaseSummary();
     if (byId('updates-dialog').open) renderReleaseDialog();
   } catch (error) {
+    if (serverBusy(releaseStatus)) {
+      clearTimeout(serverTimer);
+      serverTimer = setTimeout(() => loadReleases(), 4000);
+      byId('release-summary').textContent = byId('release-time').textContent =
+        'Ожидаем ответа сервера после перезапуска…';
+      return;
+    }
     byId('release-summary').textContent = error.message;
     byId('release-time').textContent = error.message;
   } finally {

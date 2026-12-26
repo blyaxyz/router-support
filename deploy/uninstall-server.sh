@@ -46,6 +46,7 @@ else
     BACKUP_ARCHIVE=""
 fi
 
+systemctl disable --now router-support-update.socket 2>/dev/null || true
 systemctl disable --now router-support-backup.timer 2>/dev/null || true
 systemctl stop router-support-backup.service 2>/dev/null || true
 systemctl disable --now router-support.service 2>/dev/null || true
@@ -76,6 +77,8 @@ fi
 rm -f /usr/local/bin/routersupport-server /etc/ssh/sshd_config.d/router-support.conf \
     /etc/tmpfiles.d/router-support-sshd.conf \
     /etc/systemd/system/router-support-backup.{service,timer} \
+    /etc/systemd/system/router-support-update{.socket,@.service} \
+    /run/router-support-update.json /run/router-support-panel-update.lock \
     /etc/systemd/system/router-support.service \
     /etc/systemd/system/router-support-certbot.service \
     /etc/systemd/system/router-support-certbot.timer \

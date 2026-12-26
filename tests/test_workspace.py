@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import json
@@ -69,6 +70,7 @@ def test_account_roles_otp_and_revocation(site, role):
     assert client.get("/api/logs/search").status_code == (200 if role == "admin" else 403)
     assert client.get("/api/migration").status_code == (200 if role == "admin" else 403)
     if role != "admin":
+        assert client.post("/api/updates/server", json={"tag": "v2099.1.1.1"}).status_code == 403
         assert rows[0]["uuid"] == UUID
         assert client.get("/api/routers/" + SECOND_UUID).status_code == 403
         assert client.get("/api/auth/connection-token").status_code == 403
@@ -153,6 +155,8 @@ def test_encrypted_backups_diff_restore_and_reports(site, monkeypatch):
 
 def test_rollout_signature_queue_and_confirm(site, monkeypatch):
     client, state, _ = site
+    # This test steps the queue manually.
+    monkeypatch.setattr(state, "rollout_ready", asyncio.Event())
     key = Ed25519PrivateKey.generate()
     monkeypatch.setenv(
         "ROUTER_SUPPORT_RELEASE_KEY", base64.b64encode(key.public_key().public_bytes_raw()).decode()
@@ -235,6 +239,8 @@ def test_expired_access_and_disabled_bootstrap(site, monkeypatch):
 
 def test_queue_respects_offline_and_missing_approval(site, monkeypatch):
     client, state, _ = site
+    # This test steps the queue manually.
+    monkeypatch.setattr(state, "rollout_ready", asyncio.Event())
     tag = "v2099.1.1.2"
     state.releases.latest = select_releases([{"tag_name": tag}])
     monkeypatch.setenv("ROUTER_SUPPORT_RELEASE_KEY", base64.b64encode(bytes(32)).decode())
@@ -337,6 +343,8 @@ def test_staged_agent_and_watchdog(tmp_path):
 
 def test_lost_restart_is_not_a_rollback(site, monkeypatch):
     client, state, _ = site
+    # This test steps the queue manually.
+    monkeypatch.setattr(state, "rollout_ready", asyncio.Event())
     tag = "v2099.1.1.2"
     state.releases.latest = select_releases([{"tag_name": tag}])
     monkeypatch.setenv("ROUTER_SUPPORT_RELEASE_KEY", base64.b64encode(bytes(32)).decode())
@@ -605,3 +613,69 @@ def test_quick_customer_form_and_device_assignment(site):
     assert save(name="Другой", routers=[UUID]).status_code == 409
     assert save(id=cid, name="Магазин", routers=[]).is_success
     assert all(r["client_id"] is None for r in client.get("/api/routers", headers=ADMIN).json())
+
+
+def test_click_wakes_agent_queue(site, monkeypatch):
+    from threading import Event
+
+    client, state, _ = site
+    monkeypatch.delenv("ROUTER_SUPPORT_RELEASE_KEY", raising=False)
+    assert rollout.public_key()
+    monkeypatch.setenv("ROUTER_SUPPORT_RELEASE_KEY", "bad")
+    assert rollout.public_key() is None
+    monkeypatch.delenv("ROUTER_SUPPORT_RELEASE_KEY")
+    tag = "v2099.1.1.1"
+    state.releases.latest = select_releases([{"tag_name": tag}])
+    called = Event()
+
+    def artifact(version):
+        assert version == tag
+        called.set()
+        return b"fixture"
+
+    monkeypatch.setattr(rollout, "artifact", artifact)
+    monkeypatch.setattr(rollout, "snapshot", lambda *a, **kw: 1)
+    monkeypatch.setattr(rollout, "remote", lambda *a, **kw: b"")
+    payload = {"routers": [UUID], "tag": tag}
+    assert client.post("/api/updates/jobs", headers=ADMIN, json=payload).json()["count"] == 1
+    assert called.wait(timeout=2)
+    assert client.post("/api/updates/jobs", headers=ADMIN, json=payload).json()["count"] == 0
+
+
+def test_server_update_guards(site, monkeypatch):
+    from backend.services import server_update
+
+    client, state, _ = site
+    tag = "server-2099.1.1.1"
+    state.releases.latest = select_releases([{"tag_name": tag}])
+    calls = []
+
+    def launch(version):
+        calls.append(version)
+        return {"tag": version, "status": "checking"}
+
+    monkeypatch.setattr(server_update, "start", launch)
+
+    def submit(**data):
+        return client.post("/api/updates/server", headers=ADMIN, json=data)
+
+    assert submit(tag=tag, command="extra").status_code == 422
+    assert submit(tag="v2099.1.1.1").status_code == 409
+    state.releases.error = "unavailable"
+    assert submit(tag=tag).status_code == 409
+    state.releases.error = None
+    with state.database.connect() as db:
+        db.execute("""INSERT INTO support_sessions
+          (router_id,started_at,expires_at,status,token_digest,web_port,v2raya_port,nfqws2_port)
+          VALUES (1,'2026-01-01T00:00:00+00:00','2099-01-01T01:00:00+00:00','active','test',31011,31012,31013)""")
+    assert submit(tag=tag).status_code == 409
+    with state.database.connect() as db:
+        db.execute("UPDATE support_sessions SET status='stopped'")
+        db.execute("INSERT INTO releases_queue(router_id,status) VALUES(1,'verifying')")
+    assert submit(tag=tag).status_code == 409
+    with state.database.connect() as db:
+        db.execute("UPDATE releases_queue SET status='queued'")
+    assert submit(tag=tag).status_code == 202
+    monkeypatch.setattr(server_update, "running", lambda: True)
+    assert submit(tag=tag).status_code == 409
+    assert calls == [tag]

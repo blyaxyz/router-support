@@ -1,0 +1,10 @@
+[Unit]
+Description=Router Support signed server update
+
+[Service]
+WorkingDirectory=/opt/router-support
+ExecStart=/opt/router-support/.venv/bin/python -Es -m backend.services.server_update
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=30min

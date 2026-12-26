@@ -1045,25 +1045,25 @@ async function updatePage() {
   const root = page('Обновления', 'Обновления');
   const top = block(root, 'Релизы');
   top.append(action('Проверить версии', () => showUpdates()));
+  const server = node('div');
+  server.id = 'server-controls';
+  top.append(server);
   await loadReleases();
-  if (releaseStatus)
-    top.append(
-      node(
-        'p',
-        releaseStatus.channel +
-          ' · Сервер ' +
-          releaseStatus.installed +
-          ' · Агент ' +
-          (releaseStatus.agent?.version || '—')
-      )
-    );
+  if (!root.isConnected) return;
+  if (releaseStatus) renderReleaseSummary();
   if (!admin()) return;
   const jobs = await api('/api/updates/jobs');
   const panel = block(root, 'Обновление агентов');
   if (!jobs.configured)
     panel.append(node('p', 'Настройте ROUTER_SUPPORT_RELEASE_KEY для проверки подписи агента.'));
+  const agentRelease = releaseStatus?.agent;
   const targets = state.routers.filter(
-    (r) => r.managed_updates && r.agent_update && r.agent_update === releaseStatus?.agent?.version
+    (r) =>
+      r.managed_updates &&
+      !r.agent_job &&
+      r.agent_update &&
+      r.agent_tag === agentRelease?.tag &&
+      r.agent_update === agentRelease?.version
   );
   if (state.routers.some((r) => !r.managed_updates))
     panel.append(
@@ -1072,7 +1072,15 @@ async function updatePage() {
         'Агенты до 2026.12.26.2 требуют однократного ручного обновления вместе со службой procd.'
       )
     );
-  if (!targets.length) panel.append(node('p', 'Нет доступных обновлений для известных версий.'));
+  if (!targets.length)
+    panel.append(
+      node(
+        'p',
+        state.routers.some((r) => r.agent_job)
+          ? 'Задания уже созданы. Следите за ходом установки ниже.'
+          : 'Нет доступных обновлений для известных версий.'
+      )
+    );
   if (jobs.configured && targets.length && !releaseStatus.error) {
     const all = check(panel, 'Выбрать все');
     const boxes = targets.map((r) => [
@@ -1102,9 +1110,10 @@ async function updatePage() {
             return;
           const result = await api('/api/updates/jobs', 'POST', {
             routers,
-            tag: releaseStatus.agent.tag,
+            tag: agentRelease.tag,
           });
           alert('Добавлено в очередь · ' + result.count);
+          await loadRouters();
           await updatePage();
         },
         ''
@@ -1266,21 +1275,19 @@ async function migrationPage() {
       grid(
         list,
         ['Устройство', 'Агент', 'Состояние', 'Первый ответ'],
-        matches
-          .slice((number - 1) * 10, number * 10)
-          .map((r) => [
-            action(r.name, () => devicePage(r.uuid)),
-            r.agent_version || '—',
-            {
-              ready: 'Подключён',
-              waiting: 'Ждём ответ',
-              missing: 'Без SSH',
-              legacy: 'Обновить агент',
-              source: 'Поддерживает переезд',
-              offline: 'Перенесён · офлайн',
-            }[r.stage],
-            r.received_at ? new Date(r.received_at).toLocaleString('ru') : '—',
-          ])
+        matches.slice((number - 1) * 10, number * 10).map((r) => [
+          action(r.name, () => devicePage(r.uuid)),
+          r.agent_version || '—',
+          {
+            ready: 'Подключён',
+            waiting: 'Ждём ответ',
+            missing: 'Без SSH',
+            legacy: 'Обновить агент',
+            source: 'Поддерживает переезд',
+            offline: 'Перенесён · офлайн',
+          }[r.stage],
+          r.received_at ? new Date(r.received_at).toLocaleString('ru') : '—',
+        ])
       );
     } else list.append(node('p', 'Нет подходящих устройств.'));
     pageLinks(nav, number, pages, (n) => {

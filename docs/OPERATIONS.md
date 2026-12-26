@@ -2,7 +2,21 @@
 
 ## Обновление
 
-Распакуйте новый release на VPS и выполните:
+Начиная с версии сервера `2026.12.26.9`, администратор может запустить установку
+из раздела «Обновления». При переходе со старой версии выполните на VPS
+`sudo routersupport-server update`. Установка добавляет сокет systemd
+`router-support-update.socket`. Запрос содержит только тег выбранного релиза.
+Установку выполняет отдельная служба, которая продолжает работать при перезапуске API.
+Ход установки сохраняется в /run до перезагрузки VPS. Для диагностики выполните
+
+```sh
+sudo systemctl status router-support-update.socket
+sudo journalctl -u 'router-support-update@*.service' -n 100 --no-pager
+```
+
+Если сокет не установлен после обновления, выполните
+`sudo bash /opt/router-support/deploy/setup-panel-update.sh`.
+Для ручной установки из проверенного архива распакуйте его и выполните
 
 ```sh
 sudo ./deploy/update-server.sh

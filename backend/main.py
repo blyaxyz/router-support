@@ -25,6 +25,7 @@ from backend.config import Settings
 from backend.database import Database
 from backend.event_log import record_event
 from backend.proxy import SupportProxyMiddleware, proxy_http_client
+from backend.services import server_update
 from backend.services.availability import monitor
 from backend.services.releases import ReleaseChecker
 from backend.services.rollout import worker
@@ -85,9 +86,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     except Exception:
                         logging.getLogger("uvicorn.error").exception("Maintenance task failed")
 
+        app.state.rollout_ready = asyncio.Event()
         tasks = [
             asyncio.create_task(cleanup_sessions()),
-            asyncio.create_task(worker(session_manager, releases)),
+            asyncio.create_task(worker(session_manager, releases, app.state.rollout_ready)),
         ]
         if releases.hours:
             tasks.append(asyncio.create_task(releases.run()))
@@ -141,6 +143,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthcheck():
         marker = Path("/etc/router-support/migration-proof")
         result = {"status": "ok"}
+        if server_update.running():
+            result["version"] = __version__
         if marker.is_file():
             result["migration"] = marker.read_text().strip()
         return result

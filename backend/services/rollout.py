@@ -8,10 +8,11 @@ import time
 from datetime import datetime
 
 import httpx
-from fastapi import HTTPException
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from fastapi import HTTPException
 
 from backend.event_log import log_job
+from backend.services import server_update
 from backend.services.maintenance import remote, snapshot
 from backend.services.releases import REPOSITORY, TAG, number
 
@@ -72,7 +73,7 @@ def confirm_rollback(manager, job):
 
 
 def public_key():
-    key = os.getenv("ROUTER_SUPPORT_RELEASE_KEY", "")
+    key = os.getenv("ROUTER_SUPPORT_RELEASE_KEY") or "NoqUHHKZm1ZXtQ4HD0NVRMMcEbvQSV2WRVV2/UsbdGg="
     try:
         return (
             Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True))
@@ -124,6 +125,8 @@ def tick(manager, checker):
     awaiting_proof = []
     with manager.database.connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        if server_update.running():
+            return
         jobs = db.execute("""SELECT q.*,r.uuid,r.ssh_port,r.last_seen,r.agent_version,e.consent,e.approved,
             EXISTS(SELECT 1 FROM support_sessions s WHERE s.router_id=r.id AND s.status='active') busy
             FROM releases_queue q JOIN routers r ON r.id=q.router_id LEFT JOIN equipment e ON e.router_id=r.id
@@ -203,10 +206,14 @@ def tick(manager, checker):
             finish(db, chosen, "failed", "Установка прервана · " + type(exc).__name__)
 
 
-async def worker(manager, checker):
+async def worker(manager, checker, ready):
     while True:
         try:
             await asyncio.to_thread(tick, manager, checker)
         except Exception:
             logging.getLogger("uvicorn.error").exception("Agent queue failed")
-        await asyncio.sleep(15)
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=15)
+        except TimeoutError:
+            pass
+        ready.clear()

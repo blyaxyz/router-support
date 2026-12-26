@@ -761,3 +761,9 @@ body[data-role="observer"] .primary-actions { grid-template-columns:1fr; }
 .move-command { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
 .move-command code { color:var(--accent); overflow-wrap:anywhere; }
 .move-command button { font-size:.78rem; min-height:32px; padding:6px 10px; }
+
+.server-controls:not(:empty) { display:grid; gap:10px; margin-top:10px; overflow-wrap:anywhere; }
+.server-controls p { margin:0; }
+.server-controls .done { color:var(--accent); }
+.server-controls .failed { color:var(--danger); }
+#release-list button { white-space:normal; overflow-wrap:anywhere; }
