@@ -11,6 +11,7 @@ import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Lock
 
 from fastapi import HTTPException
 
@@ -28,8 +29,8 @@ class SessionManager:
         self.database = database
         self.settings = settings
         self.processes: dict[int, subprocess.Popen] = {}
-        self.terminal_processes: dict[int, set] = {}
-        self.router_states: dict[str, str] = {}
+        self.lock = Lock()
+        self.children: dict[int, set] = {}
         self.known_hosts = settings.support_private_key.parent / "router_known_hosts"
         # Linux exposes every process command line here; tests point it at a
         # directory with fake process entries.
@@ -77,7 +78,7 @@ class SessionManager:
         return "support SSH process exited without an error message"
 
     @staticmethod
-    def _terminate_process(process: subprocess.Popen) -> None:
+    def terminate_process(process: subprocess.Popen) -> None:
         if process.poll() is not None:
             return
         try:
@@ -237,54 +238,6 @@ class SessionManager:
                 (now,),
             )
 
-    def monitor_router_connections(self) -> None:
-        now = datetime.now(UTC)
-        with self.database.connect() as connection:
-            routers = connection.execute(
-                "SELECT uuid, name, ssh_port, last_seen FROM routers"
-            ).fetchall()
-        current_uuids = set()
-        for router in routers:
-            router_uuid = router["uuid"]
-            current_uuids.add(router_uuid)
-            heartbeat_fresh = datetime.fromisoformat(router["last_seen"]) >= now - timedelta(
-                seconds=self.settings.heartbeat_timeout_seconds
-            )
-            tunnel_connected = self.tunnel_is_listening(router["ssh_port"])
-            if not heartbeat_fresh:
-                state = "offline"
-                level = "warning"
-                message = (
-                    f"{router['name']}: heartbeat timeout; last_seen={router['last_seen']}, "
-                    f"reverse_port={router['ssh_port']}, tunnel_connected={tunnel_connected}"
-                )
-            elif not tunnel_connected:
-                state = "heartbeat_without_tunnel"
-                level = "warning"
-                message = (
-                    f"{router['name']}: heartbeat is active but reverse SSH tunnel is absent; "
-                    f"reverse_port={router['ssh_port']}"
-                )
-            else:
-                state = "online"
-                level = "info"
-                message = (
-                    f"{router['name']}: heartbeat and reverse SSH tunnel are active; "
-                    f"reverse_port={router['ssh_port']}"
-                )
-            if self.router_states.get(router_uuid) != state:
-                previous = self.router_states.get(router_uuid, "unknown")
-                record_event(
-                    self.database,
-                    level,
-                    "router_connection",
-                    f"state {previous} -> {state}; {message}",
-                    router_uuid,
-                )
-                self.router_states[router_uuid] = state
-        for removed_uuid in set(self.router_states) - current_uuids:
-            self.router_states.pop(removed_uuid, None)
-
     def cleanup_expired(self) -> None:
         now = datetime.now(UTC).replace(microsecond=0)
         with self.database.connect() as connection:
@@ -299,6 +252,7 @@ class SessionManager:
             if process.poll() is not None:
                 self.processes.pop(session_id, None)
                 self._mark_stopped(session_id, "failed")
+                self._stop_children(session_id)
                 with self.database.connect() as connection:
                     row = connection.execute(
                         """SELECT r.uuid FROM support_sessions s
@@ -315,6 +269,10 @@ class SessionManager:
                 )
 
     def _write_known_host(self, ssh_port: int, host_key: str) -> None:
+        with self.lock:
+            self._update_known_host(ssh_port, host_key)
+
+    def _update_known_host(self, ssh_port: int, host_key: str) -> None:
         if not host_key:
             raise HTTPException(409, "router has not reported its SSH host key yet")
         self.known_hosts.parent.mkdir(parents=True, exist_ok=True)
@@ -355,15 +313,15 @@ class SessionManager:
             ),
         )
 
-    def _ssh_base_command(self, ssh_port: int) -> list[str]:
+    def _ssh_base_command(self, ssh_port: int, *, scp: bool = False) -> list[str]:
         return [
-            "ssh", "-i", str(self.settings.support_private_key),
+            "scp" if scp else "ssh", "-i", str(self.settings.support_private_key),
             "-o", "IdentitiesOnly=yes",
             "-o", f"UserKnownHostsFile={self.known_hosts}",
             "-o", "StrictHostKeyChecking=yes",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=5",
-            "-p", str(ssh_port),
+            "-P" if scp else "-p", str(ssh_port),
         ]
 
     def _probe_router_services(self, ssh_port: int) -> set[str]:
@@ -445,6 +403,8 @@ class SessionManager:
 
     def rename_router(self, router_uuid: str, hostname: str) -> None:
         router = self._router_for_access(router_uuid)
+        from backend.services.maintenance import snapshot
+        snapshot(self, router_uuid, "system", "Перед сменой имени", session=False)
         remote_command = (
             f"uci set system.@system[0].hostname='{hostname}'; "
             "uci commit system; /etc/init.d/system reload"
@@ -521,7 +481,7 @@ class SessionManager:
             )
             return False
 
-    def terminal_spec(self, router_uuid: str) -> tuple[int, list[str]]:
+    def access_spec(self, router_uuid: str, *, scp: bool = False) -> tuple[int, list[str]]:
         router = self._router_for_access(router_uuid)
         with self.database.connect() as connection:
             session = connection.execute(
@@ -532,23 +492,45 @@ class SessionManager:
             ).fetchone()
         if not session:
             raise HTTPException(409, "an active support session is required")
-        command = [
-            *self._ssh_base_command(router["ssh_port"]),
+        return session["id"], self._ssh_base_command(router["ssh_port"], scp=scp)
+
+    def terminal_spec(self, router_uuid: str) -> tuple[int, list[str]]:
+        session_id, command = self.access_spec(router_uuid)
+        return session_id, [
+            *command, "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
             "-tt", "root@127.0.0.1",
         ]
-        return session["id"], command
 
-    def register_terminal(self, session_id: int, process) -> None:
-        self.terminal_processes.setdefault(session_id, set()).add(process)
+    def register_child(self, session_id: int, process) -> bool:
+        # A session may have ended while the OS was starting SSH or SCP.
+        with self.lock, self.database.connect() as connection:
+            if not connection.execute(
+                "SELECT 1 FROM support_sessions WHERE id=? AND status='active' AND expires_at>?",
+                (session_id, datetime.now(UTC).isoformat()),
+            ).fetchone():
+                return False
+            self.children.setdefault(session_id, set()).add(process)
+            return True
 
-    def unregister_terminal(self, session_id: int, process) -> None:
-        processes = self.terminal_processes.get(session_id)
-        if processes:
-            processes.discard(process)
-            if not processes:
-                self.terminal_processes.pop(session_id, None)
+    def unregister_child(self, session_id: int, process) -> None:
+        with self.lock:
+            processes = self.children.get(session_id)
+            if processes:
+                processes.discard(process)
+                if not processes:
+                    self.children.pop(session_id, None)
 
-    def start(self, router_uuid: str) -> SupportSessionResponse:
+    def _stop_children(self, session_id: int) -> None:
+        with self.lock:
+            children = self.children.pop(session_id, set())
+        for child in children:
+            if child.returncode is None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+    def start(self, router_uuid: str, *, actor=None) -> SupportSessionResponse:
         now = datetime.now(UTC).replace(microsecond=0)
         with self.database.connect() as connection:
             router = connection.execute(
@@ -620,6 +602,9 @@ class SessionManager:
                     else "another router already has an active support session"
                 )
                 raise HTTPException(409, detail)
+            if connection.execute("""SELECT 1 FROM releases_queue WHERE router_id=?
+                                  AND status IN ('installing','verifying')""", (router_id,)).fetchone():
+                raise HTTPException(409, "Выполняется обновление агента")
             for name, remote_port in SERVICE_PORTS.items():
                 connection.execute(
                     """INSERT INTO services (router_id, name, local_port, enabled)
@@ -631,6 +616,14 @@ class SessionManager:
                 )
             token = secrets.token_urlsafe(32)
             expires_at = now + timedelta(seconds=self.settings.support_session_seconds)
+            if actor and actor["expires"]:
+                expires_at = min(expires_at, datetime.fromtimestamp(actor["expires"], UTC))
+                if expires_at <= datetime.now(UTC):
+                    raise HTTPException(403, "Временный доступ истёк")
+            if actor and actor["name"] != "bootstrap" and not connection.execute(
+                "SELECT 1 FROM accounts WHERE name=?", (actor["name"],)
+            ).fetchone():
+                raise HTTPException(403, "Доступ отозван")
             cursor = connection.execute(
                 """INSERT INTO support_sessions
                    (router_id, started_at, expires_at, status, token_digest,
@@ -647,6 +640,9 @@ class SessionManager:
                 ),
             )
             session_id = cursor.lastrowid
+            if actor:
+                connection.execute("INSERT INTO support_owners VALUES (?,?,?)",
+                                   (session_id, actor["name"], actor["expires"]))
 
         logger.info(
             "support start requested router_uuid=%s router_id=%s session_id=%s "
@@ -734,7 +730,7 @@ class SessionManager:
             except OSError:
                 time.sleep(0.1)
         if not ready:
-            self._terminate_process(process)
+            self.terminate_process(process)
             ssh_errors.flush()
             ssh_errors.seek(0)
             stderr = ssh_errors.read(8192)
@@ -775,12 +771,22 @@ class SessionManager:
                     (int(name in available_services), router_id, name),
                 )
         ssh_errors.close()
-        self.processes[session_id] = process
-        with self.database.connect() as connection:
-            connection.execute(
-                "UPDATE support_sessions SET process_pid = ? WHERE id = ?",
-                (process.pid, session_id),
-            )
+        # A second operator can stop the session during the HTTP probes.
+        try:
+            with self.lock:
+                with self.database.connect() as connection:
+                    updated = connection.execute(
+                        """UPDATE support_sessions SET process_pid = ?
+                           WHERE id = ? AND status = 'active' AND expires_at > ?""",
+                        (process.pid, session_id, datetime.now(UTC).isoformat()),
+                    )
+                    if not updated.rowcount:
+                        raise HTTPException(409, "support session ended during startup")
+                self.processes[session_id] = process
+        except Exception:
+            self.terminate_process(process)
+            self._mark_stopped(session_id, "failed")
+            raise
         logger.info(
             "support SSH established router_uuid=%s router_id=%s session_id=%s "
             "pid=%s verified_services=%s",
@@ -807,7 +813,7 @@ class SessionManager:
         with self.database.connect() as connection:
             connection.execute(
                 """UPDATE support_sessions SET status = ?, ended_at = ?
-                   WHERE id = ?""",
+                   WHERE id = ? AND status = 'active'""",
                 (status, now, session_id),
             )
 
@@ -818,21 +824,11 @@ class SessionManager:
                    JOIN routers r ON r.id = s.router_id WHERE s.id = ?""",
                 (session_id,),
             ).fetchone()
-        for terminal in self.terminal_processes.pop(session_id, set()):
-            if terminal.returncode is None:
-                try:
-                    os.killpg(terminal.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-        process = self.processes.pop(session_id, None)
-        if process and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=2)
         self._mark_stopped(session_id)
+        self._stop_children(session_id)
+        process = self.processes.pop(session_id, None)
+        if process:
+            self.terminate_process(process)
         record_event(
             self.database,
             "info",

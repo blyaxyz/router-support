@@ -14,6 +14,8 @@ KEY_FILE="$CONFIG_DIR/id_router_support"
 KNOWN_HOSTS="/root/.ssh/known_hosts"
 TUNNEL_PID=""
 TUNNEL_CONNECTED="false"
+AGENT_VERSION="2026.12.26.3"
+NOTIFIED_VERSION=""
 HTTP_RESPONSE=""
 
 log() {
@@ -251,14 +253,14 @@ device_payload() {
     ram_value="$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' /proc/meminfo)"
     public_key="$(dropbearkey -y -f "$KEY_FILE" 2>/dev/null | awk '/^ssh-(ed25519|rsa) / { print; exit }')"
     mac_value="$(device_mac_address)"
-    printf '{"uuid":"%s","hostname":"%s","model":"%s","firmware":"%s","ram_mb":%s,"mac_address":"%s","public_key":"%s","agent_protocol":2}' \
+    printf '{"uuid":"%s","hostname":"%s","model":"%s","firmware":"%s","ram_mb":%s,"mac_address":"%s","public_key":"%s","agent_protocol":2,"agent_version":"%s"}' \
         "$(json_escape "$DEVICE_UUID")" \
         "$(json_escape "$hostname_value")" \
         "$(json_escape "$model_value")" \
         "$(json_escape "$firmware_value")" \
         "${ram_value:-1}" \
         "$(json_escape "$mac_value")" \
-        "$(json_escape "$public_key")"
+        "$(json_escape "$public_key")" "$AGENT_VERSION"
 }
 
 device_mac_address() {
@@ -382,6 +384,66 @@ register_device() {
     log "registered; reverse port is $REVERSE_PORT"
 }
 
+notify_update() {
+    available="$(json_get "$1" '.agent_update' 2>/dev/null || true)"
+    case "$available" in
+        ''|*[!0-9.]*) return 0 ;;
+    esac
+    if [ "$available" != "$AGENT_VERSION" ] && [ "$available" != "$NOTIFIED_VERSION" ]; then
+        log "Agent update available: $AGENT_VERSION -> $available. Open Updates in the support panel."
+        NOTIFIED_VERSION="$available"
+    fi
+}
+
+collect_metrics() {
+    # Carry counters in the heartbeat process, without writing flash.
+    now_up="$(cut -d. -f1 /proc/uptime)"
+    cpu_now="$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6;exit}' /proc/stat)"
+    mem="$(awk '/^MemTotal:/{total=$2}/^MemFree:/{free=$2}/^MemAvailable:/{avail=$2}END{printf "%d", (total-(avail?avail:free))/1024}' /proc/meminfo)"
+    stats="$(awk -v old="${CPU_PREV:-}" -v new="$cpu_now" 'BEGIN{
+      split(old,a); split(new,b); d=b[1]-a[1]
+      if(old!="" && d>0) printf ",\"cpu\":%d", 100*(1-(b[2]-a[2])/d)
+    }')"
+    CPU_PREV="$cpu_now"
+    stats="\"uptime\":$now_up,\"ram\":$mem$stats"
+    if [ "${LITE_MODE:-false}" != true ]; then
+        flash="$(df -k /overlay 2>/dev/null | awk 'END{if(NR>1)print $(NF-2)}')"
+        temp="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true)"
+        case "$flash" in ''|*[!0-9]*) ;; *) stats="$stats,\"flash\":$flash" ;; esac
+        case "$temp" in ''|*[!0-9]*) ;; *) stats="$stats,\"temp\":$((temp / 1000))" ;; esac
+        wan="$(ip route show default 2>/dev/null | awk '/^default/{for(i=1;i<NF;i++)if($i=="dev"){print $(i+1);exit}}')"
+        if [ -n "$wan" ] && [ -r "/sys/class/net/$wan/statistics/rx_bytes" ]; then
+            net="$now_up $(cat "/sys/class/net/$wan/statistics/rx_bytes") $(cat "/sys/class/net/$wan/statistics/tx_bytes")"
+            delta="$(awk -v old="${NET_PREV:-}" -v new="$net" 'BEGIN{
+              split(old,a);split(new,b);d=b[1]-a[1]
+              if(old!="" && d>0 && b[2]>=a[2] && b[3]>=a[3])
+                printf ",\"rx\":%.0f,\"tx\":%.0f",(b[2]-a[2])/d,(b[3]-a[3])/d
+            }')"
+            NET_PREV="$net"
+            stats="$stats$delta"
+        fi
+        if command -v iw >/dev/null 2>&1; then
+            stations="$(iw dev 2>/dev/null | awk '/Interface/{print $2}' | while read -r dev; do
+                iw dev "$dev" station dump 2>/dev/null || true
+            done | awk '/^Station /{n++}END{print n+0}')"
+            stats="$stats,\"wifi\":$stations"
+        fi
+        for service in v2raya nfqws2; do
+            running=0
+            if pidof "$service" >/dev/null 2>&1; then running=1; fi
+            stats="$stats,\"$service\":$running"
+        done
+        if [ "$((now_up - ${LAST_PING:-0}))" -ge 300 ]; then
+            LAST_PING="$now_up"
+            probe="$(ping -c 3 -W 1 1.1.1.1 2>/dev/null | awk '
+              /packet loss/{for(i=1;i<=NF;i++)if($i~/%/){printf ",\"loss\":%d",$i+0}}
+              /min\/avg/{split($4,a,"/");printf ",\"ping\":%.1f",a[2]}')"
+        fi
+        stats="$stats${probe:-}"
+    fi
+    METRICS=",\"metrics\":{$stats}"
+}
+
 heartbeat() {
     router_host_key=""
     for host_key_file in \
@@ -394,7 +456,16 @@ heartbeat() {
     done
     mac_value="$(device_mac_address)"
     device_public_key="$(dropbearkey -y -f "$KEY_FILE" 2>/dev/null | awk '/^ssh-(ed25519|rsa) / { print; exit }')"
-    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2}"
+    METRICS=""
+    if [ "${SEND_METRICS:-0}" = 1 ]; then
+        collect_metrics || METRICS=""
+    fi
+    approved=false
+    if [ -f "$CONFIG_DIR/approved" ]; then
+        approval_time="$(cat "$CONFIG_DIR/approved")"
+        if [ "$approval_time" -gt "$(( $(date +%s) - 600 ))" ]; then approved=true; fi
+    fi
+    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2,\"agent_version\":\"$AGENT_VERSION\",\"owner_approved\":$approved$METRICS}"
     if ! http_post_json heartbeat "$SERVER_URL/api/routers/heartbeat" \
         "$DEVICE_TOKEN" "$body" '.support_public_key'; then
         return 1
@@ -404,6 +475,9 @@ heartbeat() {
         log "heartbeat server returned invalid JSON"
         return 1
     fi
+    if [ "$approved" = true ]; then rm -f "$CONFIG_DIR/approved"; fi
+    LITE_MODE="$(json_get "$response" '.lite_mode' || true)"
+    notify_update "$response"
     response_ssh_host="$(json_get "$response" '.ssh_host')"
     response_ssh_port="$(json_get "$response" '.ssh_server_port')"
     response_host_key="$(json_get "$response" '.ssh_host_key')"
@@ -545,10 +619,25 @@ run_tunnel() {
 }
 
 run_heartbeat_loop() {
+    SEND_METRICS=1
+    LITE_MODE=true
     heartbeat_state="unknown"
     tunnel_state="unknown"
     log "heartbeat loop started for $SERVER_URL (interval ${HEARTBEAT_INTERVAL:-30}s)"
     while :; do
+        if [ "$(( $(date +%s) - ${LAST_CLEAN:-0} ))" -ge 3600 ]; then
+            LAST_CLEAN="$(date +%s)"
+            for upload in /tmp/support-????????????????-*; do
+                [ -f "$upload" ] && [ ! -L "$upload" ] || continue
+                case "${upload##*/}" in
+                    support-*) printf '%s' "${upload##*/}" | grep -Eq '^support-[a-f0-9]{16}-[A-Za-z0-9_.-]+$' || continue ;;
+                esac
+                modified="$(stat -c %Y "$upload" 2>/dev/null || true)"
+                if [ -n "$modified" ] && [ "$modified" -lt "$((LAST_CLEAN - 86400))" ]; then
+                    rm -f "$upload"
+                fi
+            done
+        fi
         if [ -z "${DEVICE_TOKEN:-}" ]; then
             register_device || {
                 log "registration failed; retrying"
@@ -562,6 +651,9 @@ run_heartbeat_loop() {
                 heartbeat_state="connected"
             fi
             if [ "$TUNNEL_CONNECTED" = "true" ]; then
+                if [ -f /usr/sbin/router-support.previous ] && [ "$(/usr/sbin/router-support version)" = "$AGENT_VERSION" ]; then
+                    rm -f /usr/sbin/router-support.previous /usr/sbin/router-support.pending
+                fi
                 if [ "$tunnel_state" != "connected" ]; then
                     log "reverse SSH tunnel confirmed by server"
                     tunnel_state="connected"
@@ -615,13 +707,18 @@ verify_connection() {
     return 1
 }
 
+if [ "${1:-}" = version ]; then
+    echo "$AGENT_VERSION"
+    exit 0
+fi
 load_config
 case "${1:-run}" in
+    approve) date +%s >"$CONFIG_DIR/approved"; echo "Support approved for the next heartbeat" ;;
     register) register_device ;;
     heartbeat) heartbeat ;;
     tunnel) run_tunnel ;;
     heartbeat-loop) run_heartbeat_loop ;;
     verify) verify_connection "${2:-15}" ;;
     run) run_daemon ;;
-    *) echo "usage: $0 {register|heartbeat|tunnel|heartbeat-loop|verify [attempts]|run}" >&2; exit 2 ;;
+    *) echo "usage: $0 {version|approve|register|heartbeat|tunnel|heartbeat-loop|verify [attempts]|run}" >&2; exit 2 ;;
 esac

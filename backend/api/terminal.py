@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
+import pty
+import struct
+import termios
+import tty
 import logging
 import os
 import secrets
@@ -9,7 +14,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 
-from backend.api.routers import _require_engineer
+from backend.auth import require_engineer
 from backend.event_log import record_event
 from backend.schemas import TerminalTicketResponse
 
@@ -20,57 +25,68 @@ logger = logging.getLogger("uvicorn.error")
 
 class TerminalTickets:
     def __init__(self):
-        self.items: dict[str, tuple[str, float]] = {}
+        self.items: dict[str, tuple[str, int, float]] = {}
 
-    def issue(self, router_uuid: str) -> str:
+    def issue(self, router_uuid: str, session_id: int) -> str:
         now = time.monotonic()
-        self.items = {
-            ticket: value for ticket, value in self.items.items() if value[1] > now
-        }
+        self.items = {ticket: value for ticket, value in self.items.items() if value[2] > now}
         ticket = secrets.token_urlsafe(32)
-        self.items[ticket] = (router_uuid, now + 30)
+        self.items[ticket] = (router_uuid, session_id, now + 30)
         return ticket
 
-    def consume(self, ticket: str) -> str | None:
+    def consume(self, ticket: str) -> tuple[str, int] | None:
         item = self.items.pop(ticket, None)
-        if not item or item[1] <= time.monotonic():
+        if not item or item[2] <= time.monotonic():
             return None
-        return item[0]
+        return item[0], item[1]
 
 
 @router.post(
     "/api/routers/{router_uuid}/terminal/ticket",
     response_model=TerminalTicketResponse,
-    dependencies=[Depends(_require_engineer)],
+    dependencies=[Depends(require_engineer)],
 )
-def create_terminal_ticket(router_uuid: str, request: Request):
+async def create_terminal_ticket(router_uuid: str, request: Request):
     # Validate access and active session before issuing a browser credential.
-    request.app.state.session_manager.terminal_spec(router_uuid)
-    ticket = request.app.state.terminal_tickets.issue(router_uuid)
+    session_id, _ = await asyncio.to_thread(
+        request.app.state.session_manager.terminal_spec, router_uuid
+    )
+    ticket = request.app.state.terminal_tickets.issue(router_uuid, session_id)
     return TerminalTicketResponse(ticket=ticket)
 
 
 @router.websocket("/api/terminal/{ticket}")
 async def terminal_socket(websocket: WebSocket, ticket: str):
-    router_uuid = websocket.app.state.terminal_tickets.consume(ticket)
-    if not router_uuid:
+    grant = websocket.app.state.terminal_tickets.consume(ticket)
+    if not grant:
         await websocket.close(code=4401)
         return
+    router_uuid, expected_session = grant
+    manager = websocket.app.state.session_manager
     try:
-        session_id, command = websocket.app.state.session_manager.terminal_spec(router_uuid)
+        session_id, command = await asyncio.to_thread(manager.terminal_spec, router_uuid)
+        if session_id != expected_session:
+            await websocket.close(code=4403)
+            return
     except HTTPException:
         await websocket.close(code=4403)
         return
     await websocket.accept()
+    # OpenSSH propagates local TTY resize signals to the remote PTY.
+    master, slave = pty.openpty()
+    tty.setraw(slave)
+    termios.tcsetwinsize(slave, (24, 80))
     try:
         process = await asyncio.create_subprocess_exec(
             *command,
-            stdin=asyncio.subprocess.PIPE,
+            stdin=slave,
+            env={**os.environ, "TERM": "xterm-256color"},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
         )
     except OSError as error:
+        os.close(master)
         record_event(
             websocket.app.state.database,
             "error",
@@ -81,7 +97,14 @@ async def terminal_socket(websocket: WebSocket, ticket: str):
         await websocket.send_text(f"Could not start SSH terminal: {error}\n")
         await websocket.close(code=1011)
         return
-    websocket.app.state.session_manager.register_terminal(session_id, process)
+    finally:
+        os.close(slave)
+    if not manager.register_child(session_id, process):
+        os.close(master)
+        process.kill()
+        await process.wait()
+        await websocket.close(code=4403)
+        return
     record_event(
         websocket.app.state.database,
         "info",
@@ -91,11 +114,14 @@ async def terminal_socket(websocket: WebSocket, ticket: str):
     )
 
     async def ssh_to_browser():
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         while True:
             data = await process.stdout.read(4096)
+            text = decoder.decode(data, final=not data)
+            if text:
+                await websocket.send_text(text)
             if not data:
-                break
-            await websocket.send_text(data.decode("utf-8", errors="replace"))
+                return
 
     async def browser_to_ssh():
         # receive() rather than receive_text(): a disconnect arrives as a
@@ -108,8 +134,16 @@ async def terminal_socket(websocket: WebSocket, ticket: str):
             if payload is None:
                 payload = message.get("bytes")
             if payload:
-                process.stdin.write(payload)
-                await process.stdin.drain()
+                if isinstance(payload, bytes) and len(payload) == 8 and payload.startswith(b"SIZE"):
+                    cols, rows = struct.unpack(">HH", payload[4:])
+                    if 1 <= rows <= 500 and 1 <= cols <= 1000:
+                        termios.tcsetwinsize(master, (rows, cols))
+                        process.send_signal(signal.SIGWINCH)
+                    continue
+                buffer = memoryview(payload.encode() if isinstance(payload, str) else payload)
+                while buffer:
+                    sent = await asyncio.to_thread(os.write, master, buffer[:4096])
+                    buffer = buffer[sent:]
 
     tasks = [asyncio.create_task(ssh_to_browser()), asyncio.create_task(browser_to_ssh())]
     try:
@@ -126,6 +160,7 @@ async def terminal_socket(websocket: WebSocket, ticket: str):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        os.close(master)
         if process.returncode is None:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -138,17 +173,16 @@ async def terminal_socket(websocket: WebSocket, ticket: str):
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-        websocket.app.state.session_manager.unregister_terminal(session_id, process)
+            await process.wait()
+        manager.unregister_child(session_id, process)
         record_event(
             websocket.app.state.database,
             "info" if process.returncode in (None, 0, -signal.SIGTERM) else "warning",
             "web_terminal",
-            f"browser SSH terminal closed; session_id={session_id}, "
-            f"exit_code={process.returncode}",
+            f"browser SSH terminal closed; session_id={session_id}, exit_code={process.returncode}",
             router_uuid,
         )
         try:
-            await websocket.close()
+            await websocket.close(code=1011 if process.returncode == 255 else 1000)
         except RuntimeError:
             pass
-

@@ -40,7 +40,8 @@ source_domain=$(sed -n 's/^ROUTER_SUPPORT_PUBLIC_DOMAIN=//p' "$ENV_FILE")
 EOF
 (
     cd "$PAYLOAD"
-    find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS
+    find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >"$WORK_DIR/checksums"
+    mv "$WORK_DIR/checksums" SHA256SUMS
 )
 ARCHIVE="$OUTPUT_DIR/router-support-migration-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
 tar -C "$WORK_DIR" -czf "$ARCHIVE" router-support-migration

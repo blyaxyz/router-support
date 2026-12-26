@@ -1,19 +1,20 @@
 from __future__ import annotations
 
+import os
 from shlex import quote
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 
 from backend.access import external_client_ip
-from backend.security import secrets_match
 from backend.auth import (
     ENGINEER_COOKIE,
     ENGINEER_COOKIE_SECONDS,
     issue_engineer_cookie,
+    named_login,
     require_engineer,
 )
-
+from backend.security import secrets_match, token_digest
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -57,7 +58,13 @@ def login(
     supplied = ""
     if authorization and authorization.startswith("Bearer "):
         supplied = authorization.removeprefix("Bearer ").strip()
-    if not supplied or not secrets_match(supplied, expected):
+    cookie = None
+    if supplied and os.getenv("ROUTER_SUPPORT_NAMED_ONLY") != "1" and secrets_match(supplied, expected):
+        cookie = issue_engineer_cookie(request.app.state.settings)
+        request.state.actor = {"name": "bootstrap"}
+    elif supplied:
+        cookie = named_login(request, supplied)
+    if not cookie:
         retry_after = limiter.record_failure(client_ip)
         if retry_after:
             raise HTTPException(
@@ -79,7 +86,7 @@ def login(
     response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         ENGINEER_COOKIE,
-        issue_engineer_cookie(request.app.state.settings),
+        cookie,
         max_age=ENGINEER_COOKIE_SECONDS,
         httponly=True,
         secure=True,
@@ -90,7 +97,12 @@ def login(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout() -> Response:
+def logout(request: Request) -> Response:
+    cookie = request.cookies.get(ENGINEER_COOKIE, "")
+    if cookie.startswith("user:"):
+        with request.app.state.database.connect() as db:
+            db.execute("DELETE FROM logins WHERE digest=?",
+                       (token_digest(cookie, request.app.state.settings.device_token_pepper),))
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(

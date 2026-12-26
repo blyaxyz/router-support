@@ -4,11 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Router Support Panel</title>
+  <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <div class="ambient ambient-one" aria-hidden="true"></div>
   <div class="ambient ambient-two" aria-hidden="true"></div>
+  <aside id="rail">
+    <strong>Router <span>Support</span></strong>
+    <nav id="nav" aria-label="Разделы"></nav>
+    <small id="identity"></small>
+    <button class="secondary" id="theme">Сменить тему</button>
+    <button class="secondary" id="signout">Выйти</button>
+  </aside>
   <header class="hero">
     <div class="brand-block">
       <div class="brand-mark" aria-hidden="true"><span></span></div>
@@ -38,16 +46,41 @@
     </div>
   </header>
   <main>
+    <div id="workspace" hidden></div>
+    <div id="overview">
     <section class="summary" aria-label="Сводка">
       <article class="metric metric-total"><div class="metric-icon">⌁</div><div><span id="total">—</span><small>Всего устройств</small></div></article>
       <article class="metric metric-online"><div class="metric-icon">●</div><div><span id="online">—</span><small>Онлайн</small></div></article>
       <article class="metric metric-degraded"><div class="metric-icon">◒</div><div><span id="degraded">—</span><small>Без SSH-туннеля</small></div></article>
       <article class="metric metric-offline"><div class="metric-icon">○</div><div><span id="offline">—</span><small>Офлайн</small></div></article>
     </section>
+    <section id="release-bar" class="glass-panel">
+      <span id="release-summary" role="status">Сведения о релизах…</span>
+      <button id="open-updates" class="secondary">Обновления</button>
+    </section>
     <section class="toolbar glass-panel">
       <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Поиск по UUID, имени, IP или модели"></label>
+      <select id="filter" aria-label="Статус">
+        <option value="">Все статусы</option><option value="online">Онлайн</option>
+        <option value="degraded">Без SSH</option><option value="offline">Офлайн</option>
+        <option value="updates">Есть обновление</option>
+      </select>
+      <select id="sort" aria-label="Сортировка">
+        <option value="name">По имени</option><option value="recent">Недавно на связи</option>
+        <option value="oldest">Давно без связи</option>
+      </select>
+      <select id="group" aria-label="Группировка">
+        <option value="">Без группировки</option><option value="status">По статусу</option>
+        <option value="model">По модели</option><option value="ip_city">По городу</option>
+      </select>
+      <button id="view" class="secondary">Таблица</button>
       <button id="refresh" class="secondary">↻&nbsp; Обновить</button>
     </section>
+    <div class="sync-row">
+      <span id="summary-count"></span><span id="sync"></span>
+      <label><input id="auto" type="checkbox" checked> Обновлять каждые 30 с</label>
+    </div>
+    <div id="alerts" role="status" hidden><span></span><button class="secondary">Скрыть</button></div>
     <p id="message" class="message" role="status"></p>
     <section id="pending-panel" class="pending-panel glass-panel" hidden>
       <div class="pending-heading">
@@ -57,7 +90,10 @@
       <p class="pending-help">Удалённые или неизвестные агенты, которые продолжают обращаться к серверу.</p>
       <div id="pending-connections" class="pending-list"></div>
     </section>
+    <div id="table" hidden></div>
     <section id="routers" class="grid" aria-live="polite"></section>
+    <button id="more" class="secondary" hidden>Показать ещё</button>
+    </div>
   </main>
   <template id="router-card">
     <article class="router-card">
@@ -68,6 +104,7 @@
       <dl class="device-meta">
         <div><dt>UUID</dt><dd class="uuid"></dd></div>
         <div><dt>OpenWrt</dt><dd class="firmware"></dd></div>
+        <div><dt>Агент</dt><dd><span class="agent-version"></span> <button class="agent-update secondary" hidden></button></dd></div>
         <div><dt>MAC</dt><dd class="mac"></dd></div>
         <div><dt>Внешний IP</dt><dd class="public-ip"></dd></div>
         <div><dt>Откуда</dt><dd class="ip-location"></dd></div>
@@ -75,6 +112,8 @@
         <div><dt>Reverse SSH</dt><dd><span class="port"></span><br><span class="tunnel"></span></dd></div>
         <div><dt>Heartbeat</dt><dd class="seen"></dd></div>
       </dl>
+      <button class="details secondary">Мониторинг и обслуживание</button>
+      <div class="availability"><button class="history secondary">История связи</button><span></span></div>
       <label class="notes-label"><span>Заметки</span>
         <textarea class="notes" maxlength="2000" rows="3" placeholder="Адрес установки, контакт, особенности…"></textarea>
       </label>
@@ -87,13 +126,46 @@
       <button class="support-button">Начать поддержку <span aria-hidden="true">→</span></button>
     </article>
   </template>
+  <dialog id="updates-dialog" class="detail">
+    <form method="dialog" class="terminal-heading"><strong>Обновления</strong><button class="secondary">Закрыть</button></form>
+    <div class="release-body">
+      <p id="release-time" role="status">Загрузка…</p>
+      <button id="check-releases" class="secondary">Проверить сейчас</button>
+      <small>Повторные запросы в течение 5 минут используют результат последней проверки.</small>
+      <div id="release-list"></div>
+    </div>
+  </dialog>
+  <dialog id="history-dialog" class="detail">
+    <form method="dialog" class="terminal-heading"><strong></strong><button class="secondary">Закрыть</button></form>
+    <div id="history-list"></div>
+  </dialog>
+  <dialog id="scp-dialog" class="detail">
+    <form method="dialog" class="terminal-heading"><strong></strong><button class="secondary">Закрыть</button></form>
+    <div id="tmp-files"></div>
+    <form id="scp-form">
+      <p>Один файл до 16 МиБ в /tmp. Проверьте свободную память роутера. Имя файла получит уникальный префикс.</p>
+      <label class="drop">Перетащите файл или выберите его<input type="file" id="scp-file" required aria-label="Файл для передачи"></label><progress id="upload-progress" max="100" value="0"></progress>
+      <select id="scp-mode" aria-label="Режим SCP">
+        <option value="auto">Авто · scp с переходом на -O при отсутствии SFTP</option>
+        <option value="standard">Обычный scp</option>
+        <option value="legacy">Старый протокол · scp -O</option>
+      </select>
+      <button>Передать в /tmp</button>
+      <output id="scp-result"></output>
+    </form>
+  </dialog>
   <dialog id="terminal-dialog">
     <div class="terminal-heading">
       <strong>SSH · <span id="terminal-name"></span></strong>
+      <button class="secondary" id="term-add">+ Вкладка</button>
+      <button class="secondary" id="term-less">A−</button>
+      <button class="secondary" id="term-more">A+</button>
+      <button class="secondary" id="term-max">⛶</button>
+      <button class="secondary" id="terminal-scp">Файлы</button>
       <button id="terminal-close" class="secondary">Закрыть</button>
     </div>
-    <pre id="terminal-output" tabindex="0" aria-label="SSH терминал"></pre>
-    <p class="terminal-help">Кликните в терминал и печатайте. Поддерживаются Enter, Tab, стрелки и Ctrl+C.</p>
+    <div id="tabs"></div><div id="terminal-output"></div>
+    <div id="keys"></div>
   </dialog>
   <dialog id="logs-dialog">
     <div class="terminal-heading">
@@ -105,6 +177,11 @@
     </div>
     <pre id="logs-output" aria-live="polite">Загрузка…</pre>
   </dialog>
+  <script src="/vendor/xterm.js" defer></script>
+  <script src="/vendor/addon-fit.js" defer></script>
+  <script src="/support.js" defer></script>
+  <script src="/updates.js" defer></script>
+  <script src="/workspace.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

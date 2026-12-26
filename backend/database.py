@@ -30,10 +30,19 @@ CREATE TABLE IF NOT EXISTS routers (
     ip_isp TEXT NOT NULL DEFAULT '',
     ip_asn TEXT NOT NULL DEFAULT '',
     ip_lookup_at TEXT,
+    agent_version TEXT NOT NULL DEFAULT '',
     agent_protocol INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     last_seen TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS availability (
+    id INTEGER PRIMARY KEY,
+    router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    observed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_availability_router ON availability(router_id, id);
 
 CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,9 +124,18 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            connection.executescript(Path(__file__).with_name("operations.sql").read_text())
+            snapshot_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(snapshots)")
+            }
+            if "source_uuid" not in snapshot_columns:
+                connection.execute("ALTER TABLE snapshots ADD COLUMN source_uuid TEXT")
+            # Freeze the original vault context before an enrolment can change the UUID.
+            connection.execute("""UPDATE snapshots SET source_uuid=(
+                SELECT uuid FROM routers WHERE routers.id=snapshots.router_id
+            ) WHERE source_uuid IS NULL""")
             columns = {
-                row["name"]
-                for row in connection.execute("PRAGMA table_info(routers)").fetchall()
+                row["name"] for row in connection.execute("PRAGMA table_info(routers)").fetchall()
             }
             if "router_ssh_host_key" not in columns:
                 connection.execute(
@@ -137,17 +155,14 @@ class Database:
                 "ip_asn": "TEXT NOT NULL DEFAULT ''",
                 "ip_lookup_at": "TEXT",
                 "agent_protocol": "INTEGER NOT NULL DEFAULT 0",
+                "agent_version": "TEXT NOT NULL DEFAULT ''",
             }
             for column, definition in migrations.items():
                 if column not in columns:
-                    connection.execute(
-                        f"ALTER TABLE routers ADD COLUMN {column} {definition}"
-                    )
+                    connection.execute(f"ALTER TABLE routers ADD COLUMN {column} {definition}")
             session_columns = {
                 row["name"]
-                for row in connection.execute(
-                    "PRAGMA table_info(support_sessions)"
-                ).fetchall()
+                for row in connection.execute("PRAGMA table_info(support_sessions)").fetchall()
             }
             if "luci_port" in session_columns and "web_port" not in session_columns:
                 connection.execute(
@@ -162,8 +177,7 @@ class Database:
             # routers are probed at support-session start and these flags are
             # refreshed before links are returned.
             connection.execute(
-                "UPDATE OR IGNORE services SET name = 'web', local_port = 80 "
-                "WHERE name = 'luci'"
+                "UPDATE OR IGNORE services SET name = 'web', local_port = 80 WHERE name = 'luci'"
             )
             connection.execute("DELETE FROM services WHERE name = 'luci'")
             connection.execute("DELETE FROM services WHERE name = 'app'")
@@ -197,4 +211,3 @@ class Database:
             raise
         finally:
             connection.close()
-

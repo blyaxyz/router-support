@@ -10,10 +10,10 @@ form.addEventListener('submit', async (event) => {
   try {
     const response = await fetch('/api/auth/login', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tokenInput.value}` },
+      headers: { 'X-OTP': document.querySelector('#otp').value, Authorization: `Bearer ${tokenInput.value}` },
     });
     if (response.status === 403) {
-      error.textContent = 'Ошибка 403: неверный токен доступа';
+      error.textContent = 'Ошибка 403: проверьте токен и код 2FA';
       tokenInput.select();
       return;
     }

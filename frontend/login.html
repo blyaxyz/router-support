@@ -38,6 +38,8 @@
     <form id="login-form">
       <label for="token">Инженерный токен</label>
       <input id="token" name="token" type="password" autocomplete="current-password" required autofocus>
+      <label for="otp">Код 2FA для именной учётной записи</label>
+      <input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
       <button type="submit">Войти</button>
       <p id="error" role="alert"></p>
     </form>

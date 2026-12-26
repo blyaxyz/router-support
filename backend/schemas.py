@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
-import re
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
+
+from backend.services.releases import VERSION
 
 MAC_PATTERN = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
 
@@ -25,6 +27,7 @@ class RegisterRequest(BaseModel):
     ram_mb: int | None = Field(default=None, ge=1, le=65536)
     mac_address: str = ""
     public_key: str = Field(min_length=40, max_length=16384)
+    agent_version: str = Field(default="", pattern=rf"^({VERSION})?$")
     agent_protocol: int = Field(default=0, ge=0, le=1000)
 
     @field_validator("public_key")
@@ -54,7 +57,14 @@ class RegisterResponse(BaseModel):
     heartbeat_interval: int = 30
 
 
+MetricName = Literal[
+    "cpu", "ram", "flash", "uptime", "temp", "rx", "tx", "ping", "loss", "wifi", "v2raya", "nfqws2"
+]
+
+
 class HeartbeatRequest(BaseModel):
+    metrics: dict[MetricName, FiniteFloat] | None = None
+    owner_approved: bool = False
     uuid: UUID
     hostname: str | None = Field(default=None, min_length=1, max_length=128)
     model: str | None = Field(default=None, max_length=256)
@@ -63,6 +73,7 @@ class HeartbeatRequest(BaseModel):
     mac_address: str | None = None
     ssh_host_key: str | None = Field(default=None, min_length=40, max_length=16384)
     public_key: str | None = Field(default=None, min_length=40, max_length=16384)
+    agent_version: str | None = Field(default=None, pattern=rf"^{VERSION}$")
     agent_protocol: int | None = Field(default=None, ge=0, le=1000)
 
     @field_validator("public_key")
@@ -71,9 +82,7 @@ class HeartbeatRequest(BaseModel):
         if value is None:
             return None
         value = value.strip()
-        if "\n" in value or "\r" in value or not value.startswith(
-            ("ssh-ed25519 ", "ssh-rsa ")
-        ):
+        if "\n" in value or "\r" in value or not value.startswith(("ssh-ed25519 ", "ssh-rsa ")):
             raise ValueError("invalid device public key")
         return value
 
@@ -84,6 +93,8 @@ class HeartbeatRequest(BaseModel):
 
 
 class HeartbeatResponse(BaseModel):
+    lite_mode: bool = False
+    agent_update: str = ""
     accepted: Literal[True] = True
     server_time: datetime
     support_public_key: str
@@ -95,6 +106,7 @@ class HeartbeatResponse(BaseModel):
 
 
 class SupportSessionResponse(BaseModel):
+    backup_warning: str = ""
     id: int
     status: Literal["active", "stopped", "failed"]
     expires_at: datetime
@@ -121,6 +133,16 @@ class PendingConnectionResponse(BaseModel):
 
 
 class RouterResponse(BaseModel):
+    managed_updates: bool = False
+    client_id: int | None = None
+    consent: bool = False
+    lite: bool = False
+    approved: int = 0
+    metrics: dict | None = None
+    sample_at: int | None = None
+    agent_version: str = ""
+    agent_update: str = ""
+    status_since: datetime | None = None
     uuid: UUID
     name: str
     model: str
@@ -152,4 +174,3 @@ class RouterNotesRequest(BaseModel):
 class TerminalTicketResponse(BaseModel):
     ticket: str
     expires_in: int = 30
-

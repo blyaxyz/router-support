@@ -82,6 +82,7 @@ fi
 rm -f /etc/init.d/router-support
 rm -f /usr/sbin/router-support
 rm -f /usr/sbin/router-support-uninstall
+rm -f /usr/sbin/router-support.pending /usr/sbin/router-support.rollback /usr/sbin/router-support.previous
 
 if [ "$PURGE" -eq 1 ]; then
     rm -f "$CONFIG_DIR/config"

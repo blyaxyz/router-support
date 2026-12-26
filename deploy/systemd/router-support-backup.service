@@ -1,0 +1,10 @@
+[Unit]
+Description=Router Support encrypted backup
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/router-support/deploy/scheduled-backup.sh
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true

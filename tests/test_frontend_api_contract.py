@@ -69,11 +69,11 @@ def server_paths(tmp_path: Path) -> set[str]:
 def frontend_paths() -> set[str]:
     sources = "\n".join(
         (FRONTEND_DIR / name).read_text()
-        for name in ("app.js", "login.js")
+        for name in ("app.js", "support.js", "updates.js", "workspace.js", "login.js")
     )
     found = set()
     # fetch('/api/...'), fetch(`/api/${x}/y`) and the WebSocket constructor.
-    for match in re.finditer(r"fetch\(\s*[`'\"](/[^`'\"]*)", sources):
+    for match in re.finditer(r"(?:fetch|api|xhr.open)\(\s*[`'\"](/[^`'\"]*)", sources):
         found.add(match.group(1))
     for match in re.finditer(r"new WebSocket\(\s*[`'\"](\w+://[^`'\"]*)", sources):
         found.add(match.group(1).split("${", 1)[-1])
@@ -90,7 +90,7 @@ def test_session_revocation_is_reachable_from_the_panel():
     """The engineer cookie lives twelve hours, so logout must be wired up."""
     sources = "\n".join(
         (FRONTEND_DIR / name).read_text()
-        for name in ("app.js", "login.js")
+        for name in ("app.js", "support.js", "updates.js", "workspace.js", "login.js")
     )
     assert "/api/auth/logout" in sources
     assert 'id="logout"' in (FRONTEND_DIR / "index.html").read_text()

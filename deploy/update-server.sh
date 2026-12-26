@@ -25,6 +25,8 @@ for directory in backend frontend openwrt-agent deploy scripts docs; do
     install -d -o root -g root -m 0755 "$INSTALL_ROOT/$directory"
     cp -a "$PROJECT_ROOT/$directory/." "$INSTALL_ROOT/$directory/"
 done
+# Release archives may preserve a restrictive umask from the build machine.
+chmod -R a+rX "$INSTALL_ROOT/backend" "$INSTALL_ROOT/frontend"
 cp "$PROJECT_ROOT/requirements.txt" "$INSTALL_ROOT/requirements.txt"
 cp "$PROJECT_ROOT/README.md" "$INSTALL_ROOT/README.md"
 "$INSTALL_ROOT/.venv/bin/pip" install -r "$INSTALL_ROOT/requirements.txt"
@@ -33,4 +35,5 @@ sleep 2
 curl --fail --silent --show-error http://127.0.0.1:8000/healthz
 echo
 echo "Update complete"
+bash "$INSTALL_ROOT/deploy/setup-backups.sh"
 

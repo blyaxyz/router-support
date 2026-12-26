@@ -1,8 +1,5 @@
 const state = { routers: [], pending: [], sessions: new Map() };
-let terminalSocket = null;
 let logsTimer = null;
-let terminalBuffer = '';
-let terminalCursor = 0;
 const elements = {
   routers: document.querySelector('#routers'),
   message: document.querySelector('#message'),
@@ -48,6 +45,9 @@ function renderPendingConnections() {
 }
 
 function requireAccess(response) {
+  if (response.status === 403 && profile.role && profile.role !== 'admin') {
+    throw new Error('Нет доступа. Проверьте права или войдите заново.');
+  }
   if (response.status === 401 || response.status === 403) {
     location.replace('/login');
     throw new Error('Доступ запрещён');
@@ -62,21 +62,116 @@ function relativeTime(value) {
   return new Intl.DateTimeFormat('ru', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
 }
 
+const drafts = new Map();
+const labels = { online: 'Онлайн', degraded: 'Без SSH', offline: 'Офлайн' };
+const pageSize = 48;
+let visibleCount = pageSize;
+let revision = 0;
+let loading = false;
+let changingSession = false;
+const collator = new Intl.Collator('ru', { numeric: true });
+
+function duration(start, end = Date.now()) {
+  const seconds = Math.max(0, Math.floor((end - Date.parse(start)) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  if (!minutes) return seconds + ' с';
+  if (minutes < 60) return minutes + ' мин';
+  return Math.floor(minutes / 60) + ' ч ' + minutes % 60 + ' мин';
+}
+
+function groupName(router) {
+  const key = byId('group').value;
+  if (!key) return '';
+  if (key === 'status') return labels[router.status];
+  return router[key] || 'Не указано';
+}
+
+function selectRouters() {
+  const query = elements.search.value.trim().toLowerCase();
+  const status = byId('filter').value;
+  const sort = byId('sort').value;
+  const rows = state.routers.filter(router =>
+    (!status || router.status === status || (status === 'updates' && router.agent_update)) &&
+    (!query || [router.uuid, router.name, router.model, router.mac_address, router.public_ip,
+      router.ip_isp, router.ip_city, router.notes, drafts.get(router.uuid)]
+      .some(value => value?.toLowerCase().includes(query))));
+  rows.sort((a, b) => {
+    const group = collator.compare(groupName(a), groupName(b));
+    if (group) return group;
+    if (sort !== 'name') {
+      const delta = Date.parse(a.last_seen) - Date.parse(b.last_seen);
+      if (delta) return sort === 'recent' ? -delta : delta;
+    }
+    return collator.compare(a.name, b.name);
+  });
+  const visible = rows.slice(0, visibleCount);
+  byId('summary-count').textContent = 'Показано ' + visible.length + ' из ' + rows.length;
+  byId('more').hidden = visible.length === rows.length;
+  return visible;
+}
+
+function notifyChanges(routers) {
+  const previous = new Map(state.routers.map(r => [r.uuid, r.status]));
+  const changes = routers.filter(r => previous.has(r.uuid) && previous.get(r.uuid) !== r.status);
+  if (!changes.length) return;
+  const alert = byId('alerts');
+  alert.hidden = false;
+  alert.querySelector('span').textContent = changes.map(r => r.name + ' · ' + labels[r.status]).join('  /  ');
+}
+
+async function showHistory(router) {
+  const dialog = byId('history-dialog');
+  dialog.querySelector('strong').textContent = 'История связи · ' + router.name;
+  const list = byId('history-list');
+  list.textContent = 'Загрузка…';
+  dialog.showModal();
+  const requestId = dialog.dataset.uuid = router.uuid;
+  try {
+    const response = requireAccess(await fetch(`/api/routers/${router.uuid}/availability`));
+    if (!response.ok) throw new Error('Не удалось загрузить историю');
+    const events = await response.json();
+    if (dialog.dataset.uuid !== requestId) return;
+    list.textContent = events.length ? 'По проверкам каждые 30 с' : 'Ожидается первая проверка';
+    events.forEach((event, index) => {
+      const row = document.createElement('div');
+      const badge = document.createElement('span');
+      badge.className = 'status ' + event.status;
+      badge.textContent = labels[event.status];
+      const end = index ? Date.parse(events[index - 1].observed_at) : Date.now();
+      row.append(new Date(event.observed_at).toLocaleString('ru'), badge,
+        duration(event.observed_at, end) + (index ? '' : ' · сейчас'));
+      list.append(row);
+    });
+  } catch (error) {
+    if (dialog.dataset.uuid === requestId) list.textContent = error.message;
+  }
+}
+
 function render() {
   renderPendingConnections();
-  const query = elements.search.value.trim().toLowerCase();
-  const filtered = state.routers.filter((router) =>
-    [router.uuid, router.name, router.model, router.mac_address, router.public_ip,
-      router.ip_isp, router.ip_city, router.notes]
-      .some((value) => (value || '').toLowerCase().includes(query))
-  );
-  elements.routers.replaceChildren();
+  const filtered = selectRouters();
+  const cards = document.createDocumentFragment();
+  let group = '';
   for (const router of filtered) {
+    if (group !== groupName(router)) {
+      group = groupName(router);
+      const heading = document.createElement('h2');
+      heading.className = 'group-title';
+      heading.textContent = group;
+      cards.append(heading);
+    }
     const card = elements.template.content.cloneNode(true);
     card.querySelector('h2').textContent = router.name;
     card.querySelector('.model').textContent = router.model || 'Модель не определена';
     card.querySelector('.uuid').textContent = router.uuid;
     card.querySelector('.firmware').textContent = router.firmware || '—';
+    card.querySelector('.agent-version').textContent = router.agent_version || 'Версия неизвестна';
+    if (router.agent_update) {
+      const update = card.querySelector('.agent-update');
+      update.hidden = false;
+      update.textContent = 'Обновить до ' + router.agent_update;
+      update.onclick = () => showUpdates(router.uuid);
+    }
     card.querySelector('.mac').textContent = router.mac_address || '—';
     card.querySelector('.public-ip').textContent = router.public_ip || '—';
     card.querySelector('.ip-location').textContent = [
@@ -97,7 +192,20 @@ function render() {
     badge.classList.add(router.status);
     card.querySelector('.rename').addEventListener('click', () => renameRouter(router));
     const notes = card.querySelector('.notes');
-    notes.value = router.notes || '';
+    card.querySelector('.history').onclick = () => showHistory(router);
+    if (router.status_since) {
+      card.querySelector('.availability span').textContent =
+        labels[router.status] + ' · ' + duration(router.status_since);
+    }
+    notes.value = drafts.get(router.uuid) ?? router.notes ?? '';
+    const caption = card.querySelector('.notes-label span');
+    function updateDraft() {
+      if (notes.value === router.notes) drafts.delete(router.uuid);
+      else drafts.set(router.uuid, notes.value);
+      caption.textContent = drafts.has(router.uuid) ? 'Заметки · черновик' : 'Заметки';
+    }
+    notes.addEventListener('input', updateDraft);
+    updateDraft();
     card.querySelector('.save-notes').addEventListener('click', (event) =>
       saveNotes(router, notes, event.currentTarget));
     card.querySelector('.delete-router').addEventListener('click', () => deleteRouter(router));
@@ -136,11 +244,19 @@ function render() {
         ssh.textContent = 'SSH';
         ssh.className = 'terminal-link';
         ssh.addEventListener('click', () => openTerminal(router));
-        links.append(ssh);
+        const scp = document.createElement('button');
+        scp.className = 'terminal-link';
+        scp.textContent = 'SCP';
+        scp.onclick = () => openTransfer(router);
+        links.append(ssh, scp);
       }
     }
-    elements.routers.append(card);
+    card.querySelector('.details').onclick = () => devicePage(router.uuid);
+    if (profile.role === 'observer') notes.readOnly = true;
+    cards.append(card);
   }
+  elements.routers.replaceChildren(cards);
+  renderTable(filtered);
   elements.total.textContent = state.routers.length;
   elements.online.textContent = state.routers.filter((router) => router.status === 'online').length;
   elements.degraded.textContent = state.routers.filter((router) => router.status === 'degraded').length;
@@ -150,6 +266,7 @@ function render() {
 
 async function saveNotes(router, textarea, button) {
   button.disabled = true;
+  const submitted = textarea.value;
   try {
     const response = await fetch(`/api/routers/${router.uuid}/notes`, {
       method: 'PUT',
@@ -159,8 +276,14 @@ async function saveNotes(router, textarea, button) {
     requireAccess(response);
     const result = await response.json();
     if (!response.ok) throw new Error(result.detail || `Ошибка сохранения: ${response.status}`);
+    const current = state.routers.find(item => item.uuid === router.uuid);
     router.notes = result.notes;
-    textarea.value = result.notes;
+    if (current) current.notes = result.notes;
+    if (drafts.get(router.uuid) === submitted || !drafts.has(router.uuid)) {
+      drafts.delete(router.uuid);
+      textarea.value = result.notes;
+      textarea.dispatchEvent(new Event('input'));
+    }
     button.textContent = 'Сохранено';
   } catch (error) {
     elements.message.textContent = error.message;
@@ -184,6 +307,7 @@ async function deleteRouter(router) {
     if (!response.ok) {
       throw new Error(result.detail || `Ошибка удаления: ${response.status}`);
     }
+    drafts.delete(router.uuid);
     state.sessions.delete(router.uuid);
     state.routers = state.routers.filter((item) => item.uuid !== router.uuid);
     render();
@@ -246,117 +370,6 @@ async function renameRouter(router) {
   }
 }
 
-function appendTerminalText(output, value) {
-  const data = value
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
-    .replace(/\r\n/g, '\n');
-  for (let index = 0; index < data.length; index += 1) {
-    const character = data[index];
-    if (character === '\x1b' && data[index + 1] === '[') {
-      const match = data.slice(index).match(/^\x1b\[([0-9;?]*)([@-~])/);
-      if (match) {
-        const amount = Number.parseInt(match[1], 10) || 1;
-        const lineStart = terminalBuffer.lastIndexOf('\n', terminalCursor - 1) + 1;
-        const nextBreak = terminalBuffer.indexOf('\n', terminalCursor);
-        const lineEnd = nextBreak === -1 ? terminalBuffer.length : nextBreak;
-        if (match[2] === 'D') terminalCursor = Math.max(lineStart, terminalCursor - amount);
-        if (match[2] === 'C') terminalCursor = Math.min(lineEnd, terminalCursor + amount);
-        if (match[2] === 'G') terminalCursor = Math.min(lineEnd, lineStart + amount - 1);
-        if (match[2] === 'K') {
-          if (match[1] === '2') {
-            terminalBuffer = terminalBuffer.slice(0, lineStart) + terminalBuffer.slice(lineEnd);
-            terminalCursor = lineStart;
-          } else {
-            terminalBuffer = terminalBuffer.slice(0, terminalCursor) + terminalBuffer.slice(lineEnd);
-          }
-        }
-        if (match[2] === 'J' && match[1] === '2') {
-          terminalBuffer = '';
-          terminalCursor = 0;
-        }
-        index += match[0].length - 1;
-        continue;
-      }
-    }
-    const lineStart = terminalBuffer.lastIndexOf('\n', terminalCursor - 1) + 1;
-    if (character === '\b' || character === '\x7f') {
-      terminalCursor = Math.max(lineStart, terminalCursor - 1);
-    } else if (character === '\r') {
-      terminalCursor = lineStart;
-    } else if (character === '\n') {
-      const nextBreak = terminalBuffer.indexOf('\n', terminalCursor);
-      if (nextBreak === -1) {
-        terminalBuffer += '\n';
-        terminalCursor = terminalBuffer.length;
-      } else {
-        terminalCursor = nextBreak + 1;
-      }
-    } else if (character >= ' ') {
-      if (terminalCursor < terminalBuffer.length && terminalBuffer[terminalCursor] !== '\n') {
-        terminalBuffer = terminalBuffer.slice(0, terminalCursor)
-          + character + terminalBuffer.slice(terminalCursor + 1);
-      } else {
-        terminalBuffer = terminalBuffer.slice(0, terminalCursor)
-          + character + terminalBuffer.slice(terminalCursor);
-      }
-      terminalCursor += character.length;
-    }
-  }
-  if (terminalBuffer.length > 250000) {
-    const removed = terminalBuffer.length - 250000;
-    terminalBuffer = terminalBuffer.slice(removed);
-    terminalCursor = Math.max(0, terminalCursor - removed);
-  }
-  output.textContent = terminalBuffer;
-  output.scrollTop = output.scrollHeight;
-}
-
-function closeTerminal() {
-  if (!terminalSocket) return;
-  // Detach the handlers first: the dialog is going away, so its output must not
-  // receive a closing message, and an abandoned socket must not keep feeding
-  // the buffer of the next terminal.
-  terminalSocket.onmessage = null;
-  terminalSocket.onclose = null;
-  terminalSocket.close();
-  terminalSocket = null;
-}
-
-async function openTerminal(router) {
-  const dialog = document.querySelector('#terminal-dialog');
-  const output = document.querySelector('#terminal-output');
-  closeTerminal();
-  terminalBuffer = 'Подключение…\n';
-  terminalCursor = terminalBuffer.length;
-  output.textContent = terminalBuffer;
-  document.querySelector('#terminal-name').textContent = router.name;
-  dialog.showModal();
-  try {
-    const response = await fetch(`/api/routers/${router.uuid}/terminal/ticket`, {
-      method: 'POST',
-    });
-    requireAccess(response);
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || `Ошибка SSH: ${response.status}`);
-    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    terminalSocket = new WebSocket(`${scheme}://${location.host}/api/terminal/${result.ticket}`);
-    terminalSocket.onopen = () => {
-      terminalBuffer = '';
-      terminalCursor = 0;
-      output.textContent = '';
-      output.focus();
-    };
-    terminalSocket.onmessage = (event) => {
-      appendTerminalText(output, event.data);
-    };
-    terminalSocket.onclose = () => appendTerminalText(output, '\n[SSH-сессия закрыта]\n');
-  } catch (error) {
-    terminalBuffer = `${error.message}\n`;
-    terminalCursor = terminalBuffer.length;
-    output.textContent = terminalBuffer;
-  }
-}
-
 async function loadLogs() {
   const output = document.querySelector('#logs-output');
   try {
@@ -399,6 +412,10 @@ async function toggleSupport(uuid, button) {
     button.disabled = false;
     return;
   }
+  changingSession = true;
+  revision++;
+  if (loading) byId('sync').textContent = '';
+  loading = false;
   try {
     if (session) {
       const response = await fetch(`/api/sessions/${session.id}/stop`, {
@@ -415,38 +432,73 @@ async function toggleSupport(uuid, button) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || `Ошибка запуска: ${response.status}`);
       state.sessions.set(uuid, result);
+      if (result.backup_warning) alert(result.backup_warning);
     }
     render();
+    refreshWorkspace();
   } catch (error) {
     elements.message.textContent = error.message;
+    if (!workspace.hidden) alert(error.message);
     button.disabled = false;
+  } finally {
+    changingSession = false;
   }
 }
 
+function refreshWorkspace() {
+  if (!refreshPage) return;
+  const pos = window.scrollY;
+  Promise.resolve(refreshPage()).catch(error => { elements.message.textContent = error.message; });
+  window.scrollTo(0, pos);
+}
+
 async function loadRouters() {
-  elements.message.textContent = 'Загрузка…';
+  if (changingSession) return;
+  const current = ++revision;
+  loading = true;
+  byId('sync').textContent = 'Обновление…';
   try {
-    const [routersResponse, sessionsResponse, pendingResponse] = await Promise.all([
+    const responses = await Promise.all([
       fetch('/api/routers'),
       fetch('/api/sessions/active'),
       fetch('/api/routers/pending-connections'),
     ]);
-    requireAccess(routersResponse);
-    requireAccess(sessionsResponse);
-    requireAccess(pendingResponse);
-    if (!routersResponse.ok) throw new Error(`Ошибка API: ${routersResponse.status}`);
-    if (!sessionsResponse.ok) throw new Error(`Ошибка сессий: ${sessionsResponse.status}`);
-    if (!pendingResponse.ok) throw new Error(`Ошибка карантина: ${pendingResponse.status}`);
-    state.routers = await routersResponse.json();
-    state.pending = await pendingResponse.json();
-    const activeSessions = await sessionsResponse.json();
-    state.sessions.clear();
-    for (const session of activeSessions) {
-      state.sessions.set(session.uuid, { ...session, external: true });
+    for (const response of responses) {
+      requireAccess(response);
+      if (!response.ok) throw new Error('Ошибка API ' + response.status);
     }
+    const [routers, active, pending] = await Promise.all(responses.map(r => r.json()));
+    if (current !== revision) return;
+    notifyChanges(routers);
+    state.routers = routers;
+    renderReleaseSummary();
+    state.pending = pending;
+    const known = new Set(routers.map(r => r.uuid));
+    for (const uuid of drafts.keys()) if (!known.has(uuid)) drafts.delete(uuid);
+    state.sessions = new Map(active.map(session => {
+      const local = state.sessions.get(session.uuid);
+      return [session.uuid, local?.id === session.id ? local : { ...session, external: true }];
+    }));
+    for (const id of ['scp-dialog','terminal-dialog']) {
+      const dialog = byId(id);
+      if (dialog.open && dialog.dataset.uuid && String(state.sessions.get(dialog.dataset.uuid)?.id) !== dialog.dataset.session) dialog.close();
+    }
+    const focused = document.activeElement;
+    const editing = focused.matches('.notes') ? focused.closest('.router-card') : null;
+    const uuid = editing?.querySelector('.uuid').textContent;
     render();
+    if (uuid) {
+      const card = [...elements.routers.children].find(node => node.querySelector('.uuid')?.textContent === uuid);
+      const notes = card?.querySelector('.notes');
+      notes?.focus({ preventScroll: true });
+      notes?.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+    }
+    refreshWorkspace();
+    byId('sync').textContent = 'Обновлено в ' + new Date().toLocaleTimeString('ru');
   } catch (error) {
-    elements.message.textContent = error.message;
+    if (current === revision) byId('sync').textContent = 'Сбой обновления · ' + error.message;
+  } finally {
+    if (current === revision) loading = false;
   }
 }
 
@@ -472,7 +524,7 @@ async function loadConnectionToken() {
   }
 }
 
-document.querySelector('#refresh').addEventListener('click', loadRouters);
+document.querySelector('#refresh').addEventListener('click', () => { loadRouters(); loadReleases(); });
 // The engineer cookie stays valid for twelve hours. Without this handler the
 // panel cannot be handed back on a shared machine: the server exposes
 // /api/auth/logout, but nothing in the interface ever called it.
@@ -519,31 +571,23 @@ document.querySelector('#copy-install-command').addEventListener('click', async 
   }
   setTimeout(() => { button.textContent = 'Установить OpenWrt'; }, 1500);
 });
-document.querySelector('#terminal-close').addEventListener('click', () => {
-  document.querySelector('#terminal-dialog').close();
-});
-// The dialog also closes on Escape and on a backdrop click, which never reach
-// the button handler; listening for the dialog event covers every path.
-document.querySelector('#terminal-dialog').addEventListener('close', closeTerminal);
-document.querySelector('#terminal-output').addEventListener('keydown', (event) => {
-  if (!terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
-  const special = {
-    Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b',
-    ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D',
-  };
-  let data = special[event.key];
-  if (event.ctrlKey && event.key.length === 1) {
-    data = String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64);
-  } else if (!data && event.key.length === 1 && !event.metaKey && !event.altKey) {
-    data = event.key;
+function resetPage() {
+  visibleCount = pageSize;
+  render();
+}
+elements.search.addEventListener('input', resetPage);
+for (const id of ['filter', 'sort', 'group']) byId(id).onchange = resetPage;
+byId('more').onclick = () => { visibleCount += pageSize; render(); };
+byId('alerts').querySelector('button').onclick = () => { byId('alerts').hidden = true; };
+byId('logs-dialog').addEventListener('close', () => clearInterval(logsTimer));
+setInterval(() => {
+  if (byId('auto').checked && !document.hidden && !loading && !changingSession &&
+      !document.querySelector('.save-notes:disabled')) {
+    loadRouters();
+    loadReleases();
   }
-  if (data) { event.preventDefault(); terminalSocket.send(data); }
+}, 30000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && byId('auto').checked && !loading && !changingSession && profile.role) loadRouters();
 });
-document.querySelector('#terminal-output').addEventListener('paste', (event) => {
-  if (!terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
-  event.preventDefault();
-  terminalSocket.send(event.clipboardData.getData('text'));
-});
-elements.search.addEventListener('input', render);
-loadConnectionToken();
-loadRouters();
+startWorkspace();

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -30,7 +31,6 @@ from backend.schemas import (
     PendingConnectionResponse,
     RenameRouterRequest,
     RouterNotesRequest,
-    RouterResponse,
 )
 from backend.security import (
     new_device_token,
@@ -76,9 +76,7 @@ def _record_unknown_connection(
             "SELECT * FROM pending_connections WHERE uuid = ?", (uuid,)
         ).fetchone()
         if existing and existing["trusted"]:
-            same_token = secrets_match(
-                presented_digest, existing["token_digest"]
-            )
+            same_token = secrets_match(presented_digest, existing["token_digest"])
             same_key = not payload.public_key or secrets_match(
                 payload.public_key, existing["public_key"]
             )
@@ -198,15 +196,11 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
                 matched_by_mac = True
         was_existing = bool(existing)
         if existing:
-            key_matches = secrets_match(
-                existing["public_key"], payload.public_key
-            )
+            key_matches = secrets_match(existing["public_key"], payload.public_key)
             mac_matches = bool(
                 payload.mac_address
                 and existing["mac_address"]
-                and secrets_match(
-                    existing["mac_address"].upper(), payload.mac_address.upper()
-                )
+                and secrets_match(existing["mac_address"].upper(), payload.mac_address.upper())
             )
             if not key_matches and not mac_matches:
                 raise HTTPException(
@@ -217,27 +211,28 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
             connection.execute(
                 """UPDATE routers SET uuid = ?, name = ?, model = ?, firmware = ?,
                    ram_mb = ?, mac_address = ?, public_key = ?, token_digest = ?,
-                   agent_protocol = ?, last_seen = ? WHERE id = ?""",
+                   agent_protocol = ?, agent_version = ?, last_seen = ? WHERE id = ?""",
                 (
-                    str(payload.uuid), payload.hostname, payload.model,
-                    payload.firmware, payload.ram_mb, payload.mac_address,
+                    str(payload.uuid),
+                    payload.hostname,
+                    payload.model,
+                    payload.firmware,
+                    payload.ram_mb,
+                    payload.mac_address,
                     payload.public_key,
                     token_digest(device_token, settings.device_token_pepper),
-                    payload.agent_protocol, now,
+                    payload.agent_protocol,
+                    payload.agent_version,
+                    now,
                     existing["id"],
                 ),
             )
         else:
-            used = {
-                row[0]
-                for row in connection.execute("SELECT ssh_port FROM routers").fetchall()
-            }
+            used = {row[0] for row in connection.execute("SELECT ssh_port FROM routers").fetchall()}
             reverse_port = next(
                 (
                     port
-                    for port in range(
-                        settings.reverse_port_start, settings.reverse_port_end + 1
-                    )
+                    for port in range(settings.reverse_port_start, settings.reverse_port_end + 1)
                     if port not in used
                 ),
                 None,
@@ -247,14 +242,22 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
             cursor = connection.execute(
                 """INSERT INTO routers
                    (uuid, name, model, firmware, ram_mb, mac_address, ssh_port, public_key,
-                    token_digest, agent_protocol, created_at, last_seen)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    token_digest, agent_protocol, agent_version, created_at, last_seen)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    str(payload.uuid), payload.hostname, payload.model,
-                    payload.firmware, payload.ram_mb, payload.mac_address, reverse_port,
+                    str(payload.uuid),
+                    payload.hostname,
+                    payload.model,
+                    payload.firmware,
+                    payload.ram_mb,
+                    payload.mac_address,
+                    reverse_port,
                     payload.public_key,
                     token_digest(device_token, settings.device_token_pepper),
-                    payload.agent_protocol, now, now,
+                    payload.agent_protocol,
+                    payload.agent_version,
+                    now,
+                    now,
                 ),
             )
             for name, local_port in (("web", 80), ("v2raya", 2017), ("nfqws2", 8090)):
@@ -306,7 +309,7 @@ def heartbeat(
     if not tokens_match(token, row["token_digest"], settings.device_token_pepper):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid device credentials")
     with request.app.state.database.connect() as connection:
-        updates = {"last_seen": now.isoformat()}
+        updates = {"last_seen": now.isoformat(), "agent_version": payload.agent_version or ""}
         client_ip = external_client_ip(request.scope)
         lookup_ip = ""
         if isinstance(client_ip, IPv4Address):
@@ -314,21 +317,22 @@ def heartbeat(
             ip_changed = public_ip != row["public_ip"]
             lookup_due = ip_changed
             if not lookup_due and not row["ip_isp"] and row["ip_lookup_at"]:
-                lookup_due = datetime.fromisoformat(row["ip_lookup_at"]) < now - timedelta(
-                    hours=6
-                )
+                lookup_due = datetime.fromisoformat(row["ip_lookup_at"]) < now - timedelta(hours=6)
             if not row["ip_lookup_at"]:
                 lookup_due = True
             updates["public_ip"] = public_ip
             if ip_changed:
-                updates.update(
-                    ip_country="", ip_region="", ip_city="", ip_isp="", ip_asn=""
-                )
+                updates.update(ip_country="", ip_region="", ip_city="", ip_isp="", ip_asn="")
             if client_ip.is_global and settings.ip_lookup_url and lookup_due:
                 updates["ip_lookup_at"] = now.isoformat()
                 lookup_ip = public_ip
         for field in (
-            "hostname", "model", "firmware", "ram_mb", "mac_address", "ssh_host_key",
+            "hostname",
+            "model",
+            "firmware",
+            "ram_mb",
+            "mac_address",
+            "ssh_host_key",
             "agent_protocol",
         ):
             value = getattr(payload, field)
@@ -344,6 +348,24 @@ def heartbeat(
             (*updates.values(), str(payload.uuid)),
         )
         router_id = row["id"]
+        stamp = int(now.timestamp())
+        if payload.owner_approved:
+            connection.execute(
+                "UPDATE equipment SET approved=? WHERE router_id=? AND consent=1",
+                (stamp + 600, router_id),
+            )
+        policy = connection.execute(
+            "SELECT lite FROM equipment WHERE router_id=?", (router_id,)
+        ).fetchone()
+        if payload.metrics:
+            connection.execute(
+                """INSERT OR REPLACE INTO samples(router_id,stamp,data)
+                               VALUES(?,?,?)""",
+                (router_id, stamp, json.dumps(payload.metrics, separators=(",", ":"))),
+            )
+            connection.execute(
+                "DELETE FROM samples WHERE router_id=? AND stamp<?", (router_id, stamp - 31 * 86400)
+            )
     if lookup_ip:
         record_event(
             request.app.state.database,
@@ -361,7 +383,10 @@ def heartbeat(
         )
     support_public_key = settings.support_public_key.read_text(encoding="utf-8").strip()
     migration_enabled = bool(settings.migration_server_url)
+    agent = request.app.state.releases.agent
     return HeartbeatResponse(
+        lite_mode=bool(policy and policy["lite"]),
+        agent_update=agent.version if agent and agent.newer_than(payload.agent_version) else "",
         server_time=now,
         support_public_key=support_public_key,
         server_url=(
@@ -369,50 +394,13 @@ def heartbeat(
             if migration_enabled
             else f"https://{settings.public_base_domain}"
         ),
-        ssh_host=(
-            settings.migration_ssh_host if migration_enabled else settings.ssh_host
-        ),
+        ssh_host=(settings.migration_ssh_host if migration_enabled else settings.ssh_host),
         ssh_host_key=(
-            settings.migration_ssh_host_key
-            if migration_enabled else settings.ssh_host_key
+            settings.migration_ssh_host_key if migration_enabled else settings.ssh_host_key
         ),
-        ssh_server_port=(
-            settings.migration_ssh_port if migration_enabled else settings.ssh_port
-        ),
-        tunnel_connected=request.app.state.session_manager.tunnel_is_listening(
-            row["ssh_port"]
-        ),
+        ssh_server_port=(settings.migration_ssh_port if migration_enabled else settings.ssh_port),
+        tunnel_connected=request.app.state.session_manager.tunnel_is_listening(row["ssh_port"]),
     )
-
-
-def _router_status(request: Request, last_seen: str, ssh_port: int) -> tuple[str, str]:
-    threshold = _now() - timedelta(seconds=request.app.state.settings.heartbeat_timeout_seconds)
-    tunnel_connected = request.app.state.session_manager.tunnel_is_listening(ssh_port)
-    tunnel_status = "connected" if tunnel_connected else "disconnected"
-    if datetime.fromisoformat(last_seen) < threshold:
-        return "offline", tunnel_status
-    return ("online" if tunnel_connected else "degraded"), tunnel_status
-
-
-@router.get("", response_model=list[RouterResponse], dependencies=[Depends(_require_engineer)])
-def list_routers(request: Request):
-    with request.app.state.database.connect() as connection:
-        rows = connection.execute(
-            """SELECT uuid, name, model, firmware, ram_mb, mac_address, ssh_port,
-                      notes, public_ip, ip_country, ip_region, ip_city, ip_isp, ip_asn,
-                      created_at, last_seen FROM routers ORDER BY name"""
-        ).fetchall()
-    result = []
-    for row in rows:
-        status_value, tunnel_status = _router_status(
-            request, row["last_seen"], row["ssh_port"]
-        )
-        result.append(
-            RouterResponse(
-                **dict(row), status=status_value, tunnel_status=tunnel_status
-            )
-        )
-    return result
 
 
 @router.get(
@@ -421,6 +409,8 @@ def list_routers(request: Request):
     dependencies=[Depends(_require_engineer)],
 )
 def list_pending_connections(request: Request):
+    if request.state.actor["role"] != "admin":
+        return []
     with request.app.state.database.connect() as connection:
         rows = connection.execute(
             """SELECT id, uuid, status, trusted, name, model, firmware,
@@ -464,9 +454,7 @@ def accept_pending_connection(connection_id: int, request: Request):
         ).fetchone()
         if conflict:
             raise HTTPException(409, "device UUID or MAC is already registered")
-        used = {
-            row[0] for row in connection.execute("SELECT ssh_port FROM routers").fetchall()
-        }
+        used = {row[0] for row in connection.execute("SELECT ssh_port FROM routers").fetchall()}
         # The preferred port is stored from a previous registration, so it is
         # only honoured while it still lies inside the configured pool.
         preferred = pending["preferred_ssh_port"]
@@ -474,13 +462,17 @@ def accept_pending_connection(connection_id: int, request: Request):
             settings.reverse_port_start <= preferred <= settings.reverse_port_end
         ):
             preferred = None
-        reverse_port = preferred if preferred and preferred not in used else next(
-            (
-                port for port in range(
-                    settings.reverse_port_start, settings.reverse_port_end + 1
-                ) if port not in used
-            ),
-            None,
+        reverse_port = (
+            preferred
+            if preferred and preferred not in used
+            else next(
+                (
+                    port
+                    for port in range(settings.reverse_port_start, settings.reverse_port_end + 1)
+                    if port not in used
+                ),
+                None,
+            )
         )
         if reverse_port is None:
             raise HTTPException(503, "reverse SSH port pool exhausted")
@@ -491,12 +483,21 @@ def accept_pending_connection(connection_id: int, request: Request):
                 agent_protocol, created_at, last_seen)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
-                pending["uuid"], pending["name"] or "Recovered OpenWrt",
-                pending["model"], pending["firmware"], pending["ram_mb"],
-                pending["mac_address"], reverse_port, pending["public_key"],
-                pending["router_ssh_host_key"], pending["token_digest"],
-                pending["notes"], pending["public_ip"], pending["agent_protocol"],
-                now, now,
+                pending["uuid"],
+                pending["name"] or "Recovered OpenWrt",
+                pending["model"],
+                pending["firmware"],
+                pending["ram_mb"],
+                pending["mac_address"],
+                reverse_port,
+                pending["public_key"],
+                pending["router_ssh_host_key"],
+                pending["token_digest"],
+                pending["notes"],
+                pending["public_ip"],
+                pending["agent_protocol"],
+                now,
+                now,
             ),
         )
         for name, local_port in (("web", 80), ("v2raya", 2017), ("nfqws2", 8090)):
@@ -548,9 +549,7 @@ def rename_router(router_uuid: str, payload: RenameRouterRequest, request: Reque
     "/{router_uuid}/notes",
     dependencies=[Depends(_require_engineer)],
 )
-def update_router_notes(
-    router_uuid: str, payload: RouterNotesRequest, request: Request
-):
+def update_router_notes(router_uuid: str, payload: RouterNotesRequest, request: Request):
     with request.app.state.database.connect() as connection:
         cursor = connection.execute(
             "UPDATE routers SET notes = ? WHERE uuid = ?",
@@ -611,10 +610,21 @@ def delete_router(router_uuid: str, request: Request):
                  first_seen = excluded.first_seen, last_seen = excluded.last_seen,
                  attempt_count = 0""",
             (
-                row["uuid"], row["name"], row["model"], row["firmware"],
-                row["ram_mb"], row["mac_address"], row["public_key"],
-                row["router_ssh_host_key"], row["token_digest"], row["ssh_port"],
-                row["notes"], row["public_ip"], row["agent_protocol"], now, now,
+                row["uuid"],
+                row["name"],
+                row["model"],
+                row["firmware"],
+                row["ram_mb"],
+                row["mac_address"],
+                row["public_key"],
+                row["router_ssh_host_key"],
+                row["token_digest"],
+                row["ssh_port"],
+                row["notes"],
+                row["public_ip"],
+                row["agent_protocol"],
+                now,
+                now,
             ),
         )
         # Stopping support takes seconds, so a session can be started while the
@@ -656,29 +666,3 @@ def delete_router(router_uuid: str, request: Request):
         "status": "deleted",
         "agent_removal": "requested" if agent_removal_requested else "offline",
     }
-
-
-@router.get(
-    "/{router_uuid}",
-    response_model=RouterResponse,
-    dependencies=[Depends(_require_engineer)],
-)
-def get_router(router_uuid: str, request: Request):
-    with request.app.state.database.connect() as connection:
-        row = connection.execute(
-            """SELECT uuid, name, model, firmware, ram_mb, mac_address, ssh_port,
-                      notes, public_ip, ip_country, ip_region, ip_city, ip_isp, ip_asn,
-                      created_at, last_seen FROM routers WHERE uuid = ?""",
-            (router_uuid,),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "router not found")
-    status_value, tunnel_status = _router_status(
-        request, row["last_seen"], row["ssh_port"]
-    )
-    return RouterResponse(
-        **dict(row),
-        status=status_value,
-        tunnel_status=tunnel_status,
-    )
-

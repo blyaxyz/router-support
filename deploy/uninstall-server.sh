@@ -46,6 +46,8 @@ else
     BACKUP_ARCHIVE=""
 fi
 
+systemctl disable --now router-support-backup.timer 2>/dev/null || true
+systemctl stop router-support-backup.service 2>/dev/null || true
 systemctl disable --now router-support.service 2>/dev/null || true
 systemctl disable --now router-support-certbot.timer 2>/dev/null || true
 systemctl stop router-support-certbot.service 2>/dev/null || true
@@ -73,6 +75,7 @@ fi
 
 rm -f /etc/ssh/sshd_config.d/router-support.conf \
     /etc/tmpfiles.d/router-support-sshd.conf \
+    /etc/systemd/system/router-support-backup.{service,timer} \
     /etc/systemd/system/router-support.service \
     /etc/systemd/system/router-support-certbot.service \
     /etc/systemd/system/router-support-certbot.timer \

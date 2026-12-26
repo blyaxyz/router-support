@@ -1,0 +1,794 @@
+let profile = {};
+let viewRevision = 0;
+let refreshPage;
+const workspace = byId('workspace');
+const nav = byId('nav');
+const readableTime = (stamp) => new Date(stamp * 1000).toLocaleString('ru');
+const admin = () => profile.role === 'admin';
+const operator = () => profile.role !== 'observer';
+
+function node(tag, text = '', cls = '') {
+  const item = document.createElement(tag);
+  item.textContent = text;
+  if (cls) item.className = cls;
+  return item;
+}
+function block(parent, title) {
+  const section = node('section', '', 'work-block glass-panel');
+  if (title) section.append(node('h3', title));
+  parent.append(section);
+  return section;
+}
+function action(label, handler, cls = 'secondary') {
+  const button = node('button', label, cls);
+  button.type = 'button';
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await handler();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+function choice(options, selected) {
+  const select = node('select');
+  for (const [value, label] of options) select.add(new Option(label, value));
+  if (selected !== undefined) select.value = String(selected);
+  return select;
+}
+function check(parent, title, checked = false) {
+  const label = node('label');
+  const box = node('input');
+  box.type = 'checkbox';
+  box.checked = checked;
+  label.append(box, ' ' + title);
+  parent.append(label);
+  return box;
+}
+function field(parent, label, value = '', type = 'text') {
+  const wrap = node('label', label);
+  const input = node(type === 'textarea' ? 'textarea' : 'input');
+  if (type !== 'textarea') input.type = type;
+  input.value = value || '';
+  wrap.append(input);
+  parent.append(wrap);
+  return input;
+}
+async function api(url, method = 'GET', data) {
+  const response = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(
+      typeof result.detail === 'string'
+        ? result.detail
+        : 'Ошибка ' + response.status + '. Проверьте данные и права доступа.'
+    );
+  return result;
+}
+function page(title, key) {
+  viewRevision++;
+  refreshPage = null;
+  workspace.hidden = false;
+  byId('overview').hidden = true;
+  document.querySelector('.hero').hidden = true;
+  workspace.replaceChildren(node('h1', title));
+  for (const b of nav.children) b.classList.toggle('active', b.textContent === key);
+  window.scrollTo(0, 0);
+  const area = node('div', '', 'work-area');
+  workspace.append(area);
+  return area;
+}
+function overview(table = false) {
+  viewRevision++;
+  refreshPage = null;
+  workspace.replaceChildren();
+  workspace.hidden = true;
+  byId('overview').hidden = false;
+  document.querySelector('.hero').hidden = table;
+  for (const b of nav.children)
+    b.classList.toggle('active', b.textContent === (table ? 'Устройства' : 'Обзор'));
+  byId('table').hidden = !table;
+  byId('routers').hidden = table;
+  byId('view').textContent = table ? 'Карточки' : 'Таблица';
+  resetPage();
+  window.scrollTo(0, 0);
+}
+function grid(parent, columns, rows) {
+  const wrap = node('div', '', 'scroll-table');
+  const table = node('table');
+  const head = table.createTHead().insertRow();
+  for (const title of columns) head.append(node('th', title));
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const cell of values) row.insertCell().append(cell ?? '—');
+  }
+  wrap.append(table);
+  parent.append(wrap);
+}
+function renderTable(rows) {
+  const box = byId('table');
+  box.replaceChildren();
+  if (box.hidden) return;
+  grid(
+    box,
+    ['Устройство', 'Статус', 'IP', 'Модель', 'CPU', 'RAM', 'Агент', 'Связь'],
+    rows.map((r) => [
+      action(r.name, () => devicePage(r.uuid)),
+      node('span', labels[r.status], 'status ' + r.status),
+      r.public_ip,
+      r.model,
+      metric(r, 'cpu'),
+      metric(r, 'ram'),
+      r.agent_version,
+      relativeTime(r.last_seen),
+    ])
+  );
+}
+const metrics = {
+  cpu: ['CPU', '%'],
+  ram: ['RAM', 'МиБ'],
+  flash: ['Свободно Flash', 'КиБ'],
+  uptime: ['Uptime', 'с'],
+  temp: ['Температура', '°C'],
+  rx: ['WAN ↓', 'Б/с'],
+  tx: ['WAN ↑', 'Б/с'],
+  ping: ['Задержка', 'мс'],
+  loss: ['Потери', '%'],
+  wifi: ['Клиенты Wi-Fi', ''],
+  v2raya: ['V2RayA', ''],
+  nfqws2: ['NFQWS2', ''],
+};
+function metric(router, key) {
+  const value = router.metrics?.[key];
+  if (value == null) return '—';
+  if (key === 'uptime') return duration(new Date(Date.now() - value * 1000).toISOString());
+  if (['v2raya', 'nfqws2'].includes(key)) return value ? 'Работает' : 'Остановлен';
+  if (key === 'ram' && router.ram_mb) return value + ' / ' + router.ram_mb + ' МиБ';
+  return value.toLocaleString('ru') + ' ' + metrics[key][1];
+}
+function monitorPage() {
+  const root = page('Мониторинг', 'Мониторинг');
+  const panel = block(root, 'Последние показания');
+  refreshPage = monitorPage;
+  panel.append(action('Обновить', loadRouters));
+  grid(
+    panel,
+    ['Роутер', 'Получено', ...Object.values(metrics).map((m) => m[0])],
+    state.routers.map((r) => [
+      action(r.name, () => devicePage(r.uuid)),
+      r.sample_at ? readableTime(r.sample_at) : 'Нет данных',
+      ...Object.keys(metrics).map((k) => metric(r, k)),
+    ])
+  );
+}
+function drawGraph(panel, data, key, hours) {
+  panel.replaceChildren();
+  const values = data.filter((row) => row[key] != null);
+  if (!values.length) {
+    panel.textContent = 'Нет измерений за период';
+    return;
+  }
+  const max = Math.max(...values.map((r) => r[key]));
+  const scale = Math.max(1, max);
+  const start = Date.now() / 1000 - hours * 3600;
+  const canvas = node('canvas');
+  canvas.width = 1000;
+  canvas.height = 210;
+  const ctx = canvas.getContext('2d');
+  ctx.strokeStyle = '#73958e55';
+  for (let i = 0; i < 5; i++) ctx.strokeRect(0, 10 + i * 47, 1000, 1);
+  ctx.strokeStyle = '#21bd94';
+  ctx.fillStyle = '#21bd94';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  let prev;
+  for (const row of values) {
+    const x = 4 + ((row.stamp - start) / (3600 * hours)) * 992,
+      y = 198 - (row[key] / scale) * 188;
+    if (!prev || row.stamp - prev > Math.max(420, hours * 30)) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+    ctx.fillRect(x - 2, y - 2, 4, 4);
+    prev = row.stamp;
+  }
+  ctx.stroke();
+  const readout = node('p', 'Максимум · ' + max.toLocaleString('ru') + ' ' + metrics[key][1]);
+  canvas.onpointermove = (event) => {
+    const time = start + (event.offsetX / canvas.clientWidth) * hours * 3600;
+    const r = values.reduce((a, b) => (Math.abs(a.stamp - time) < Math.abs(b.stamp - time) ? a : b));
+    readout.textContent = readableTime(r.stamp) + ' · ' + metric({ metrics: r }, key);
+  };
+  panel.append(readout, canvas, node('small', readableTime(start) + '  —  сейчас'));
+}
+async function devicePage(uuid) {
+  let r = state.routers.find((row) => row.uuid === uuid);
+  if (!r) return overview();
+  const root = page(r.name, 'Устройства');
+  const details = block(root, r.model + ' · ' + labels[r.status]);
+  const metadata = node('p');
+  const controls = node('div');
+  const diagnosticActions = node('div');
+  details.append(
+    metadata,
+    action('К карточке', () => {
+      overview();
+      byId('search').value = uuid;
+      byId('filter').value = '';
+      resetPage();
+      byId('routers').scrollIntoView();
+    }),
+    action('История', () => showHistory(r)),
+    action('Обновить данные', loadRouters),
+    controls
+  );
+
+  let controlState;
+  function syncControls() {
+    workspace.querySelector('h1').textContent = r.name;
+    details.querySelector('h3').textContent = r.model + ' · ' + labels[r.status];
+    metadata.textContent = [r.uuid, r.firmware, r.public_ip, r.mac_address, r.ip_isp]
+      .filter(Boolean)
+      .join(' · ');
+    const session = state.sessions.get(uuid);
+    const online = r.status === 'online';
+    const signature = [r.status, session?.id, state.sessions.size].join('/');
+    if (signature === controlState) return;
+    controlState = signature;
+    controls.replaceChildren();
+    diagnosticActions.replaceChildren();
+    if (!operator()) return;
+    if (session || (online && !state.sessions.size)) {
+      const toggle = action(
+        session ? 'Завершить поддержку' : 'Начать поддержку',
+        async () => {
+          if (session && !session.external && !confirm('Завершить поддержку и отключить терминалы?'))
+            return;
+          await toggleSupport(uuid, toggle);
+        },
+        ''
+      );
+      controls.append(toggle);
+    } else {
+      controls.append(
+        node(
+          'p',
+          online ? 'Завершите поддержку другого роутера.' : 'Устройство недоступно для поддержки.'
+        )
+      );
+    }
+    if (!online || !session) {
+      diagnosticActions.append(
+        node(
+          'p',
+          online
+            ? 'Для новой проверки начните поддержку.'
+            : 'Для проверки требуется связь с устройством.'
+        )
+      );
+      return;
+    }
+    controls.append(
+      action('SSH', () => openTerminal(r)),
+      action('Файлы', () => openTransfer(r))
+    );
+    diagnosticActions.append(
+      action(
+        'Запустить диагностику',
+        async () => {
+          await api(`/api/routers/${uuid}/diagnostics`, 'POST');
+          if (root.isConnected) await devicePage(uuid);
+        },
+        ''
+      )
+    );
+  }
+  syncControls();
+  const panel = block(
+    root,
+    r.sample_at ? 'Метрики · ' + readableTime(r.sample_at) : 'Ожидаем данные от агента'
+  );
+  const stats = node('div', '', 'stats');
+  for (const [key, [title]] of Object.entries(metrics)) {
+    const item = node('div');
+    item.append(node('small', title), node('strong', metric(r, key)));
+    stats.append(item);
+  }
+  panel.append(stats);
+  const fieldKey = choice(Object.entries(metrics).map(([k, [v]]) => [k, v]));
+  const period = choice([
+    [1, 'Час'],
+    [24, 'Сутки'],
+    [168, 'Неделя'],
+    [720, '30 дней'],
+  ]);
+  const chart = node('div', '', 'chart');
+  panel.append(fieldKey, period, chart);
+  let sampleRequest = 0;
+  async function plot() {
+    const id = ++sampleRequest;
+    try {
+      const data = await api(
+        `/api/routers/${uuid}/metrics?hours=${period.value}&metric=${fieldKey.value}`
+      );
+      if (id === sampleRequest) drawGraph(chart, data, fieldKey.value, Number(period.value));
+    } catch (e) {
+      if (id === sampleRequest) chart.textContent = e.message;
+    }
+  }
+  period.onchange = fieldKey.onchange = plot;
+  plot();
+  refreshPage = () => {
+    const current = state.routers.find((item) => item.uuid === uuid);
+    if (!current) return overview(true);
+    r = current;
+    syncControls();
+    panel.querySelector('h3').textContent = r.sample_at
+      ? 'Метрики · ' + readableTime(r.sample_at)
+      : 'Ожидаем данные от агента';
+    Object.keys(metrics).forEach((key, i) => {
+      stats.children[i].lastChild.textContent = metric(current, key);
+    });
+    plot();
+  };
+  const diag = block(root, 'Диагностика');
+  diag.append(diagnosticActions);
+  const history = await api(`/api/routers/${uuid}/diagnostics`);
+  for (const row of history) {
+    const entry = node('details');
+    entry.append(
+      node('summary', readableTime(row.stamp) + ' · ' + row.actor),
+      node('pre', row.report),
+      action('Скачать отчёт', () => {
+        const link = node('a');
+        link.href = URL.createObjectURL(new Blob([row.report], { type: 'text/plain' }));
+        link.download = 'diagnostics-' + row.stamp + '.txt';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      })
+    );
+    diag.append(entry);
+  }
+  if (operator()) details.append(action('Резервные копии', () => backupPage(uuid)));
+  if (admin()) {
+    const controls = block(root, 'Политика устройства');
+    const lite = check(controls, 'Облегчённый мониторинг', r.lite);
+    const consent = check(controls, 'Запрашивать согласие владельца', r.consent);
+    controls.append(
+      node(
+        'p',
+        'Владелец выполняет router-support approve на роутере. После heartbeat доступ можно открыть в течение 10 минут.'
+      ),
+      action('Сохранить', async () => {
+        await api(`/api/routers/${uuid}/policy`, 'PUT', {
+          lite: lite.checked,
+          consent: consent.checked,
+        });
+        await loadRouters();
+        await devicePage(uuid);
+      })
+    );
+  }
+}
+
+async function backupPage(uuid = state.routers[0]?.uuid) {
+  const panel = block(page('Резервные копии', 'Копии'), 'Конфигурации OpenWrt');
+  if (!uuid) {
+    panel.append('Добавьте устройство');
+    return;
+  }
+  const select = choice(
+    state.routers.map((r) => [r.uuid, r.name]),
+    uuid
+  );
+  select.onchange = () => backupPage(select.value);
+  panel.append(
+    select,
+    action('К устройству', () => devicePage(uuid))
+  );
+  const isActive = () =>
+    state.sessions.has(uuid) &&
+    state.routers.some((router) => router.uuid === uuid && router.status === 'online');
+  const active = isActive();
+  refreshPage = () => {
+    if (!state.routers.some((router) => router.uuid === uuid)) return backupPage();
+    if (active !== isActive()) return backupPage(uuid);
+  };
+  panel.append(
+    node(
+      'p',
+      'Хранятся 10 последних копий network, wireless, dhcp, firewall и system. Для создания и восстановления нужна активная поддержка.'
+    )
+  );
+  if (active)
+    panel.append(
+      action(
+        'Создать копию',
+        async () => {
+          await api(`/api/routers/${uuid}/backups`, 'POST');
+          await backupPage(uuid);
+        },
+        ''
+      )
+    );
+  const copies = await api(`/api/routers/${uuid}/backups`);
+  if (!copies.length) return panel.append(node('p', 'Копий пока нет'));
+  grid(
+    panel,
+    ['№', 'Дата', 'Автор', 'Причина', ''],
+    copies.map((c) => [
+      c.id,
+      readableTime(c.stamp),
+      c.actor,
+      c.reason,
+      admin() && active
+        ? action(
+            'Восстановить',
+            async () => {
+              if (
+                !confirm('Заменить конфигурацию из копии №' + c.id + '? Текущие файлы будут сохранены.')
+              )
+                return;
+              await api(`/api/routers/${uuid}/restore/${c.id}`, 'POST', { confirm: uuid });
+              alert('Файлы восстановлены. Проверьте конфигурацию перед перезапуском служб.');
+              await backupPage(uuid);
+            },
+            'danger'
+          )
+        : '',
+    ])
+  );
+  if (copies.length < 2) return;
+  const opts = copies.map((c) => [c.id, '№ ' + c.id + ' · ' + readableTime(c.stamp)]);
+  const a = choice(opts, copies[1].id),
+    b = choice(opts),
+    diff = node('pre');
+  panel.append(
+    a,
+    b,
+    action('Сравнить', async () => {
+      const result = await api(`/api/routers/${uuid}/compare?first=${a.value}&second=${b.value}`);
+      diff.textContent = result.diff || 'В видимых полях различий нет';
+    }),
+    diff
+  );
+}
+
+async function clientsPage() {
+  const root = page('Клиенты', 'Клиенты');
+  const top = block(root, 'Справочник');
+  top.append(action('Добавить клиента', () => clientEditor({}), ''));
+  const search = field(top, 'Найти по имени, адресу, тегу или контакту');
+  const list = node('div');
+  top.append(list);
+  const clients = await api('/api/clients');
+  function filter() {
+    list.replaceChildren();
+    grid(
+      list,
+      ['Клиент', 'Контакт', 'Адрес', 'Теги', 'Обслуживание до', 'Устройства'],
+      clients
+        .filter((c) => Object.values(c).join(' ').toLowerCase().includes(search.value.toLowerCase()))
+        .map((c) => [
+          action(c.name, () => clientEditor(c)),
+          c.contact,
+          c.address,
+          c.tags,
+          c.until_date,
+          state.routers
+            .filter((r) => r.client_id === c.id)
+            .map((r) => r.name)
+            .join(', '),
+        ])
+    );
+  }
+  search.oninput = filter;
+  filter();
+}
+async function clientEditor(client) {
+  const root = page(client.name || 'Новый клиент', 'Клиенты');
+  const panel = block(root, 'Данные клиента');
+  const fields = {};
+  for (const [k, v] of Object.entries({
+    name: 'Имя',
+    contact: 'Контакты',
+    address: 'Адрес',
+    provider: 'Провайдер',
+    installed: 'Установлено',
+    until_date: 'Обслуживание до',
+    tags: 'Группы и теги',
+    notes: 'Заметки',
+  })) {
+    fields[k] = field(
+      panel,
+      v,
+      client[k],
+      ['installed', 'until_date'].includes(k) ? 'date' : k === 'notes' ? 'textarea' : 'text'
+    );
+  }
+  const assignment = block(root, 'Привязанные устройства');
+  const allowed = state.routers.filter((r) => !r.client_id || r.client_id === client.id);
+  const boxes = allowed.map((r) => [
+    r.uuid,
+    check(assignment, r.name + ' · ' + r.uuid, Boolean(client.id && r.client_id === client.id)),
+  ]);
+  assignment.append(
+    action(
+      'Сохранить',
+      async () => {
+        const values = Object.fromEntries(Object.entries(fields).map(([k, input]) => [k, input.value]));
+        await api('/api/clients', 'POST', {
+          id: client.id,
+          ...values,
+          routers: boxes.filter(([, b]) => b.checked).map(([uuid]) => uuid),
+        });
+        await loadRouters();
+        await clientsPage();
+      },
+      ''
+    ),
+    action('Отмена', clientsPage)
+  );
+  if (!client.id) return;
+  const cases = block(root, 'История обращений');
+  const device = choice([
+    ['', 'Все устройства'],
+    ...allowed.filter((r) => r.client_id === client.id).map((r) => [r.name, r.name]),
+  ]);
+  const note = field(cases, 'Описание и результат', '', 'textarea');
+  cases.append(
+    device,
+    action('Записать обращение', async () => {
+      await api(`/api/clients/${client.id}/cases`, 'POST', {
+        note: note.value,
+        router_name: device.value,
+      });
+      await clientEditor(client);
+    })
+  );
+  const items = await api(`/api/clients/${client.id}/cases`);
+  grid(
+    cases,
+    ['Дата', 'Автор', 'Устройство', 'Обращение'],
+    items.map((row) => [readableTime(row.stamp), row.actor, row.router_name, row.note])
+  );
+}
+
+async function accessPage() {
+  const root = page('Управление доступом', 'Доступ');
+  const accounts = block(root, 'Учётные записи');
+  const rows = await api('/api/accounts');
+  grid(
+    accounts,
+    ['Имя', 'Роль', 'Роутер', 'Срок', ''],
+    rows.map((a) => [
+      a.name,
+      a.role,
+      a.scope || 'Все',
+      a.expires ? readableTime(a.expires) : 'Постоянно',
+      action(
+        'Отозвать',
+        async () => {
+          if (!confirm('Отозвать доступ ' + a.name + '?')) return;
+          await api(`/api/accounts/${a.name}`, 'DELETE');
+          await accessPage();
+        },
+        'danger'
+      ),
+    ])
+  );
+  const panel = block(root, 'Новая запись с 2FA');
+  const name = field(panel, 'Имя · латиница, цифры и . _ -');
+  const role = choice([
+    ['observer', 'Наблюдатель'],
+    ['engineer', 'Инженер'],
+    ['admin', 'Администратор'],
+  ]);
+  const scope = choice([['', 'Все устройства'], ...state.routers.map((r) => [r.uuid, r.name])]);
+  panel.append(role, scope);
+  const hours = field(panel, 'Срок в часах · 0 для постоянного доступа', '24', 'number');
+  const result = node('pre');
+  panel.append(
+    action(
+      'Создать запись',
+      async () => {
+        const info = await api('/api/accounts', 'POST', {
+          name: name.value,
+          role: role.value,
+          scope: scope.value || null,
+          hours: Number(hours.value),
+        });
+        result.textContent =
+          'Данные показываются один раз. Передайте их по раздельным защищённым каналам.\nТокен входа\n' +
+          info.token +
+          '\nКлюч для приложения TOTP\n' +
+          info.otp;
+        setTimeout(() => {
+          result.textContent = '';
+        }, 90000);
+      },
+      ''
+    ),
+    result
+  );
+  const cert = block(root, 'TLS панели');
+  cert.append(
+    action('Проверить срок действия', async () => {
+      const v = await api('/api/certificate');
+      cert.append(
+        node('p', v.domain + ' · до ' + readableTime(v.expires) + ' · дней осталось ' + v.days)
+      );
+    })
+  );
+}
+async function sessionsPage() {
+  const panel = block(page('Сессии', 'Сессии'), 'Последние подключения');
+  refreshPage = sessionsPage;
+  const rows = await api('/api/sessions');
+  grid(
+    panel,
+    ['Роутер', 'Начало', 'Окончание', 'Статус', ''],
+    rows.map((s) => [
+      s.name,
+      new Date(s.started_at).toLocaleString('ru'),
+      new Date(s.ended_at || s.expires_at).toLocaleString('ru'),
+      s.status,
+      action('Открыть', () => devicePage(s.uuid)),
+    ])
+  );
+}
+async function updatePage() {
+  const root = page('Обновления', 'Обновления');
+  const top = block(root, 'Релизы');
+  top.append(action('Проверить версии', () => showUpdates()));
+  await loadReleases();
+  if (releaseStatus)
+    top.append(
+      node(
+        'p',
+        releaseStatus.channel +
+          ' · Сервер ' +
+          releaseStatus.installed +
+          ' · Агент ' +
+          (releaseStatus.agent?.version || '—')
+      )
+    );
+  if (!admin()) return;
+  const jobs = await api('/api/updates/jobs');
+  const panel = block(root, 'Обновление агентов');
+  if (!jobs.configured)
+    panel.append(node('p', 'Настройте ROUTER_SUPPORT_RELEASE_KEY для проверки подписи агента.'));
+  const targets = state.routers.filter(
+    (r) => r.managed_updates && r.agent_update && r.agent_update === releaseStatus?.agent?.version
+  );
+  if (state.routers.some((r) => !r.managed_updates))
+    panel.append(
+      node(
+        'p',
+        'Агенты до 2026.12.26.2 требуют однократного ручного обновления вместе со службой procd.'
+      )
+    );
+  if (!targets.length) panel.append(node('p', 'Нет доступных обновлений для известных версий.'));
+  if (jobs.configured && targets.length && !releaseStatus.error) {
+    const all = check(panel, 'Выбрать все');
+    const boxes = targets.map((r) => [
+      r.uuid,
+      check(
+        panel,
+        r.name + ' · ' + labels[r.status] + ' · ' + r.agent_version + ' → ' + r.agent_update
+      ),
+    ]);
+    all.onchange = () =>
+      boxes.forEach(([, box]) => {
+        box.checked = all.checked;
+      });
+    panel.append(
+      action(
+        'Обновить выбранные',
+        async () => {
+          const routers = boxes.filter(([, b]) => b.checked).map(([id]) => id);
+          if (
+            !routers.length ||
+            !confirm(
+              'Поставить в очередь ' +
+                routers.length +
+                ' устройств? Офлайн-роутеры будут ожидать до 7 дней.'
+            )
+          )
+            return;
+          const result = await api('/api/updates/jobs', 'POST', {
+            routers,
+            tag: releaseStatus.agent.tag,
+          });
+          alert('Добавлено в очередь · ' + result.count);
+          await updatePage();
+        },
+        ''
+      )
+    );
+  }
+  const history = block(root, 'Ход установки');
+  const progress = {
+    queued: 'В очереди',
+    installing: 'Установка',
+    verifying: 'Проверка',
+    done: 'Обновлено',
+    cancelled: 'Отменено',
+    expired: 'Истекло',
+    failed: 'Ошибка',
+    rollback: 'Откат',
+  };
+  const revision = viewRevision;
+  async function refresh(items) {
+    if (revision !== viewRevision) return;
+    history.replaceChildren(node('h3', 'Ход установки'));
+    grid(
+      history,
+      ['Изменено', 'Роутер', 'Версия', 'Автор', 'Состояние', 'Подробности', ''],
+      items.map((j) => [
+        readableTime(j.changed),
+        j.name,
+        j.version,
+        j.actor,
+        progress[j.status],
+        j.detail,
+        j.status === 'queued'
+          ? action('Отменить', async () => {
+              await api(`/api/updates/jobs/${j.id}`, 'DELETE');
+              await updatePage();
+            })
+          : '',
+      ])
+    );
+    if (items.some((j) => ['queued', 'installing', 'verifying'].includes(j.status))) {
+      setTimeout(async () => {
+        if (revision !== viewRevision) return;
+        try {
+          await refresh((await api('/api/updates/jobs')).items);
+        } catch (e) {
+          history.append(e.message);
+        }
+      }, 6000);
+    }
+  }
+  await refresh(jobs.items);
+}
+async function startWorkspace() {
+  try {
+    profile = await api('/api/accounts/me');
+    document.body.dataset.role = profile.role;
+    byId('identity').textContent = profile.name + ' · ' + profile.role;
+    const sections = [
+      ['Обзор', () => overview()],
+      ['Устройства', () => overview(true)],
+      ['Мониторинг', monitorPage],
+    ];
+    if (operator() && !profile.scope) sections.push(['Клиенты', clientsPage]);
+    sections.push(['Сессии', sessionsPage]);
+    if (operator()) sections.push(['Копии', () => backupPage()]);
+    sections.push(['Обновления', updatePage]);
+    if (admin()) sections.push(['Журнал', () => byId('open-logs').click()], ['Доступ', accessPage]);
+    for (const [title, handler] of sections) nav.append(action(title, handler));
+    byId('theme').onclick = () => {
+      document.body.classList.toggle('light');
+      localStorage.setItem('appearance', document.body.classList.contains('light') ? 'light' : 'dark');
+    };
+    document.body.classList.toggle('light', localStorage.getItem('appearance') === 'light');
+    byId('signout').onclick = () => byId('logout').click();
+    byId('view').onclick = () => overview(byId('table').hidden);
+    if (admin()) loadConnectionToken();
+    byId('check-releases').hidden = !admin();
+    await loadRouters();
+    overview();
+    loadReleases();
+  } catch (e) {
+    elements.message.textContent = e.message;
+  }
+}

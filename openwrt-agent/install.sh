@@ -43,12 +43,10 @@ sync_clock_from_trusted_https() {
             tr -d '\r'
     )"
     # Expected RFC 7231 form: Tue, 24 Nov 2026 11:15:23 GMT
-    set -- $trusted_date
-    [ "$#" -ge 6 ] || return 1
-    clock_day="$2"
-    clock_month_name="$3"
-    clock_year="$4"
-    clock_time="$5"
+    read -r _ clock_day clock_month_name clock_year clock_time clock_zone <<EOF
+$trusted_date
+EOF
+    [ "$clock_zone" = GMT ] || return 1
     case "$clock_month_name" in
         Jan) clock_month=01 ;; Feb) clock_month=02 ;; Mar) clock_month=03 ;;
         Apr) clock_month=04 ;; May) clock_month=05 ;; Jun) clock_month=06 ;;
@@ -56,14 +54,10 @@ sync_clock_from_trusted_https() {
         Oct) clock_month=10 ;; Nov) clock_month=11 ;; Dec) clock_month=12 ;;
         *) return 1 ;;
     esac
-    old_ifs="$IFS"
-    IFS=:
-    set -- $clock_time
-    IFS="$old_ifs"
-    [ "$#" -eq 3 ] || return 1
-    clock_hour="$1"
-    clock_minute="$2"
-    clock_second="$3"
+    IFS=: read -r clock_hour clock_minute clock_second <<EOF
+$clock_time
+EOF
+    [ -n "$clock_second" ] || return 1
     case "$clock_year$clock_month$clock_day$clock_hour$clock_minute$clock_second" in
         *[!0-9]*) return 1 ;;
     esac

@@ -70,6 +70,7 @@ class Settings:
     migration_ssh_host: str = ""
     migration_ssh_host_key: str = ""
     migration_ssh_port: int = 0
+    release_interval_hours: int = 6
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -96,7 +97,11 @@ class Settings:
                 raise RuntimeError("migration SSH endpoint is incomplete")
             if not 1 <= migration_ssh_port <= 65535:
                 raise RuntimeError("invalid migration SSH port")
+        release_hours = int(os.getenv("ROUTER_SUPPORT_RELEASE_INTERVAL_HOURS", "6"))
+        if not 0 <= release_hours <= 168:
+            raise RuntimeError("release interval must be between 0 and 168 hours")
         return cls(
+            release_interval_hours=release_hours,
             database_path=Path(os.getenv("ROUTER_SUPPORT_DB", "data/router-support.db")),
             bootstrap_token=_required("ROUTER_SUPPORT_BOOTSTRAP_TOKEN"),
             engineer_token=_required("ROUTER_SUPPORT_ENGINEER_TOKEN"),

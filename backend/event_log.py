@@ -14,23 +14,25 @@ def record_event(
     message: str,
     router_uuid: str | None = None,
 ) -> None:
-    normalized_level = level.upper()
+    record_events(database, [(level, category, message, router_uuid)])
+
+
+def record_events(database, events: list[tuple[str, str, str, str | None]]) -> None:
+    """Commit a monitoring cycle in one transaction, trimming the log once."""
     created_at = datetime.now(UTC).replace(microsecond=0).isoformat()
     with database.connect() as connection:
-        connection.execute(
+        connection.executemany(
             """INSERT INTO event_logs
                (created_at, level, category, router_uuid, message)
                VALUES (?, ?, ?, ?, ?)""",
-            (created_at, normalized_level, category, router_uuid, message[:2000]),
+            ((created_at, level.upper(), category, uuid, message[:2000])
+             for level, category, message, uuid in events),
         )
         connection.execute(
-            """DELETE FROM event_logs WHERE id NOT IN
-               (SELECT id FROM event_logs ORDER BY id DESC LIMIT 5000)"""
+            """DELETE FROM event_logs WHERE id <=
+               (SELECT id FROM event_logs ORDER BY id DESC LIMIT 1 OFFSET 5000)"""
         )
-    log_method = getattr(logger, normalized_level.lower(), logger.info)
-    log_method(
-        "router event category=%s router_uuid=%s message=%s",
-        category,
-        router_uuid or "-",
-        message,
-    )
+    for level, category, message, uuid in events:
+        log_method = getattr(logger, level.lower(), logger.info)
+        log_method("router event category=%s router_uuid=%s message=%s",
+                   category, uuid or "-", message)

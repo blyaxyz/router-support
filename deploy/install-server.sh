@@ -629,7 +629,7 @@ export DEBIAN_FRONTEND=noninteractive
 capture_initial_state
 trap interrupt_install INT TERM
 apt-get update
-apt-get install -y apache2 ca-certificates certbot curl iproute2 openssh-server \
+apt-get install -y apache2 ca-certificates certbot curl iproute2 openssh-server openssh-client \
     python3 python3-venv python3-certbot-apache
 
 ensure_apache_port_available 80
@@ -669,6 +669,8 @@ if [ "$PROJECT_ROOT" != "$INSTALL_ROOT" ]; then
     done
 fi
 
+# Release archives may preserve a restrictive umask from the build machine.
+chmod -R a+rX "$INSTALL_ROOT/backend" "$INSTALL_ROOT/frontend"
 python3 -m venv "$INSTALL_ROOT/.venv"
 "$INSTALL_ROOT/.venv/bin/pip" install -r "$INSTALL_ROOT/requirements.txt"
 
@@ -770,6 +772,7 @@ sshd -t
 apache2ctl configtest
 systemctl daemon-reload
 systemctl enable --now router-support.service
+bash "$INSTALL_ROOT/deploy/setup-backups.sh"
 systemctl enable --now ssh.service
 if ! systemctl restart apache2; then
     systemctl status apache2 --no-pager >&2 || true

@@ -36,7 +36,7 @@ for row in "${ROUTERS[@]}"; do
         -o BatchMode=yes -o ConnectTimeout=8 -p "$port" root@127.0.0.1 \
         "wget -qO- '$RAW_URL' | ROUTER_SUPPORT_ACTION=1 sh" || true
     connected=0
-    for attempt in {1..20}; do
+    for _ in {1..20}; do
         if ss -H -lnt "sport = :$port" | grep -q .; then
             connected=1
             break

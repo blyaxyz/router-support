@@ -6,6 +6,9 @@ test:
 lint:
 	shellcheck bootstrap-server.sh bootstrap-openwrt.sh openwrt-agent/*.sh openwrt-agent/files/router-support openwrt-agent/files/router-support.init deploy/*.sh scripts/*.sh
 	node --check frontend/app.js
+	node --check frontend/workspace.js
+	node --check frontend/support.js
+	node --check frontend/updates.js
 	node --check frontend/login.js
 	python3 -m compileall -q backend tests
 
