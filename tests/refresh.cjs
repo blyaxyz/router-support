@@ -24,6 +24,14 @@ const { chromium } = require('playwright-core'),
       };
       let active = true;
       const submissions = [];
+      const customers = Array.from({ length: 13 }, (_, i) => ({
+        id: i + 1,
+        name: 'Клиент ' + (i + 1),
+        contact: 'контакт ' + i,
+        address: 'Улица Мира, ' + (i + 1),
+      }));
+      const savedCustomers = [];
+      const cases = [];
       const logQueries = [];
       const r = {
         uuid: 'aa012345-ffff-0000-bbbb-102345678901',
@@ -53,6 +61,20 @@ const { chromium } = require('playwright-core'),
             path: path.join(process.cwd(), 'frontend', p === '/' ? 'index.html' : p),
           });
         let json = [];
+        if (p === '/api/clients') {
+          if (route.request().method() === 'POST') {
+            const data = route.request().postDataJSON();
+            savedCustomers.push(data);
+            json = { id: data.id || 14 };
+            if (data.routers) r.client_id = data.routers.includes(r.uuid) ? json.id : null;
+          } else json = customers;
+        }
+        if (p.endsWith('/cases')) {
+          if (route.request().method() === 'POST') {
+            cases.push({ ...route.request().postDataJSON(), actor: 'admin', stamp: now });
+            json = { saved: true };
+          } else json = cases;
+        }
         if (p === '/api/sessions') {
           const page = Number(u.searchParams.get('page')),
             size = Number(u.searchParams.get('size'));
@@ -223,6 +245,46 @@ const { chromium } = require('playwright-core'),
       assert(
         await page.locator('.monitor-groups').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
       );
+      await click('Клиенты');
+      await page.locator('.customer-row').first().waitFor();
+      assert.equal(await page.locator('.customer-row').count(), width <= 600 ? 5 : 10);
+      await page.getByLabel('Следующая страница').click();
+      await click('Добавить клиента');
+      const editor = page.locator('.customer-dialog[open]');
+      assert(
+        await editor.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        'customer form overflow ' + width
+      );
+      await editor.locator('[name=name]').fill('Магазин');
+      await editor.locator('[name=name]').press('Enter');
+      const saved = page.locator('.customer-row.saved');
+      await saved.waitFor();
+      assert.equal(savedCustomers[0].name, 'Магазин');
+      await saved.locator('.customer-edit').click();
+      await editor.locator('[name=contact]').fill('contact');
+      const picker = editor.locator('.customer-picker input');
+      await picker.fill('office');
+      await editor.locator('.customer-options button').first().click();
+      assert.equal(await editor.locator('.customer-chips button').count(), 1);
+      await editor.locator('.customer-extra summary').click();
+      await editor.locator('[name=tags]').fill('Выезд');
+      await editor.getByText('Сохранить', { exact: true }).click();
+      await editor.waitFor({ state: 'hidden' });
+      assert.deepEqual(savedCustomers[1].routers, [r.uuid]);
+      const clientSearch = page.getByLabel('Поиск клиентов');
+      await clientSearch.fill('office');
+      assert.equal(await page.locator('.customer-row').count(), 1);
+      await page.locator('.customer-edit').click();
+      assert.equal(await editor.locator('[name=tags]').inputValue(), 'Выезд');
+      await editor.locator('[name=contact]').fill('new contact');
+      await editor.getByText('Сохранить', { exact: true }).click();
+      await editor.waitFor({ state: 'hidden' });
+      assert(!('routers' in savedCustomers[2]));
+      await saved.getByText('Обращения').click();
+      await editor.locator('textarea').fill('Проверено');
+      await editor.getByText('Записать').click();
+      await editor.locator('article').getByText('Проверено').waitFor();
+      await editor.getByText('Закрыть').click();
       await click('Сессии');
       const history = page.locator('.session-history');
       const pageSize = width <= 600 ? 5 : 10;

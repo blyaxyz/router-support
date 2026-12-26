@@ -587,3 +587,20 @@ def test_session_paging_filters_and_scope(site):
     scoped = client.get(url + "?page=2").json()
     assert scoped["total"] == 15 and scoped["active"] == []
     assert len(scoped["items"]) == 5 and all(s["uuid"] == UUID for s in scoped["items"])
+
+
+def test_quick_customer_form_and_device_assignment(site):
+    client, _, _ = site
+
+    def save(**fields):
+        return client.post("/api/clients", headers=ADMIN, json=fields)
+
+    assert save(name="  ").status_code == 422
+    cid = save(name="  Магазин  ").json()["id"]
+    assert client.get("/api/clients", headers=ADMIN).json()[0]["name"] == "Магазин"
+    assert save(id=cid, name="Магазин", routers=[UUID, SECOND_UUID]).is_success
+    assert save(id=cid, name="Магазин", contact="Новый контакт").is_success
+    assert all(r["client_id"] == cid for r in client.get("/api/routers", headers=ADMIN).json())
+    assert save(name="Другой", routers=[UUID]).status_code == 409
+    assert save(id=cid, name="Магазин", routers=[]).is_success
+    assert all(r["client_id"] is None for r in client.get("/api/routers", headers=ADMIN).json())

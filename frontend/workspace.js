@@ -513,104 +513,335 @@ async function backupPage(uuid = state.routers[0]?.uuid) {
   );
 }
 
+function pageLinks(nav, pageNumber, pages, navigate) {
+  nav.replaceChildren();
+  function link(label, n, title) {
+    const button = action(label, () => navigate(n));
+    button.disabled = n < 1 || n > pages || n === pageNumber;
+    if (title) button.setAttribute('aria-label', title);
+    else if (n === pageNumber) button.setAttribute('aria-current', 'page');
+    nav.append(button);
+  }
+  if (pages > 1) {
+    link('‹', pageNumber - 1, 'Предыдущая страница');
+    const visible = [1, pageNumber - 1, pageNumber, pageNumber + 1, pages];
+    let last = 0;
+    for (const n of visible) {
+      if (n <= last || n > pages) continue;
+      if (n > last + 1) nav.append(node('span', '…'));
+      link(String(n), n);
+      last = n;
+    }
+    link('›', pageNumber + 1, 'Следующая страница');
+  }
+}
+
 async function clientsPage() {
   const root = page('Клиенты', 'Клиенты');
-  const top = block(root, 'Справочник');
-  top.append(action('Добавить клиента', () => clientEditor({}), ''));
-  const search = field(top, 'Найти по имени, адресу, тегу или контакту');
-  const list = node('div');
-  top.append(list);
+  const panel = block(root);
+  panel.classList.add('customers');
+  const tools = node('div', '', 'customer-tools');
+  const search = node('input');
+  search.type = 'search';
+  search.placeholder = 'Имя, контакт, адрес, роутер';
+  search.setAttribute('aria-label', 'Поиск клиентов');
+  const add = action('Добавить клиента', () => clientEditor({}, saved), '');
+  add.disabled = true;
+  tools.append(search, add);
+  const list = node('div', '', 'customer-list');
+  const footer = node('div', '', 'session-pager');
+  const info = node('span', '', 'session-info');
+  const nav = node('div', '', 'session-nav');
+  footer.append(info, nav);
+  panel.append(tools, list, footer);
   const clients = await api('/api/clients');
-  function filter() {
+  add.disabled = false;
+  let number = 1;
+  const size = matchMedia('(max-width:600px)').matches ? 5 : 10;
+  function saved(client) {
+    const index = clients.findIndex((c) => c.id === client.id);
+    if (index < 0) clients.push(client);
+    else clients[index] = client;
+    renderClients(client.id);
+  }
+  function renderClients(focus) {
+    const devices = new Map();
+    for (const router of state.routers) {
+      if (!router.client_id) continue;
+      if (!devices.has(router.client_id)) devices.set(router.client_id, []);
+      devices.get(router.client_id).push(router);
+    }
+    const query = search.value.trim().toLowerCase();
+    clients.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true }));
+    const matches = clients.filter(
+      (c) =>
+        !query ||
+        [
+          ...Object.values(c),
+          ...(devices.get(c.id) || []).flatMap((r) => [r.name, r.public_ip, r.mac_address, r.uuid]),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(query)
+    );
+    if (focus) {
+      const index = matches.findIndex((c) => c.id === focus);
+      if (index < 0) {
+        search.value = '';
+        return renderClients(focus);
+      }
+      number = Math.floor(index / size) + 1;
+    }
+    const pages = Math.max(1, Math.ceil(matches.length / size));
+    number = Math.min(pages, number);
+    const start = (number - 1) * size;
+    const visible = matches.slice(start, start + size);
     list.replaceChildren();
-    grid(
-      list,
-      ['Клиент', 'Контакт', 'Адрес', 'Теги', 'Обслуживание до', 'Устройства'],
-      clients
-        .filter((c) => Object.values(c).join(' ').toLowerCase().includes(search.value.toLowerCase()))
-        .map((c) => [
-          action(c.name, () => clientEditor(c)),
-          c.contact,
-          c.address,
-          c.tags,
-          c.until_date,
-          state.routers
-            .filter((r) => r.client_id === c.id)
-            .map((r) => r.name)
-            .join(', '),
-        ])
-    );
+    for (const client of visible) {
+      const row = node('div', '', 'customer-row');
+      row.classList.toggle('saved', client.id === focus);
+      const edit = action('', () => clientEditor(client, saved), 'customer-edit');
+      const identity = node('span');
+      identity.append(node('strong', client.name));
+      if (client.contact) identity.append(node('small', client.contact));
+      const address = node('span', client.address || 'Адрес не указан', 'customer-address');
+      const assigned = devices.get(client.id) || [];
+      const routers = node(
+        'span',
+        assigned.length
+          ? assigned[0].name + (assigned.length > 1 ? ' +' + (assigned.length - 1) : '')
+          : 'Без роутера',
+        'customer-routers'
+      );
+      if (client.tags) address.append(node('small', client.tags));
+      if (client.until_date)
+        routers.append(node('small', 'До ' + client.until_date.split('-').reverse().join('.')));
+      routers.title = assigned.map((r) => r.name).join(', ');
+      edit.title = 'Изменить данные клиента';
+      edit.append(identity, address, routers, node('span', '✎', 'customer-pencil'));
+      const cases = action('Обращения', () => clientCases(client, assigned));
+      row.append(edit, cases);
+      list.append(row);
+    }
+    if (!matches.length)
+      list.append(
+        node('p', query ? 'Нет совпадений' : 'Добавьте первого клиента. Достаточно указать имя.')
+      );
+    info.textContent = matches.length
+      ? start + 1 + '–' + (start + visible.length) + ' из ' + matches.length
+      : 'Клиентов · 0';
+    pageLinks(nav, number, pages, (n) => {
+      number = n;
+      renderClients();
+      list.scrollTop = 0;
+    });
+    if (focus) list.querySelector('.saved')?.scrollIntoView({ block: 'nearest' });
   }
-  search.oninput = filter;
-  filter();
+  search.oninput = () => {
+    number = 1;
+    renderClients();
+    list.scrollTop = 0;
+  };
+  renderClients();
 }
-async function clientEditor(client) {
-  const root = page(client.name || 'Новый клиент', 'Клиенты');
-  const panel = block(root, 'Данные клиента');
-  const fields = {};
-  for (const [k, v] of Object.entries({
-    name: 'Имя',
-    contact: 'Контакты',
-    address: 'Адрес',
-    provider: 'Провайдер',
-    installed: 'Установлено',
-    until_date: 'Обслуживание до',
-    tags: 'Группы и теги',
-    notes: 'Заметки',
-  })) {
-    fields[k] = field(
-      panel,
-      v,
-      client[k],
-      ['installed', 'until_date'].includes(k) ? 'date' : k === 'notes' ? 'textarea' : 'text'
-    );
+
+function customerDialog(title, submitLabel, onSave) {
+  const dialog = node('dialog', '', 'detail customer-dialog');
+  dialog.setAttribute('aria-label', title);
+  const form = node('form');
+  const body = node('div', '', 'customer-body');
+  const error = node('div', '', 'customer-error');
+  error.setAttribute('role', 'alert');
+  const footer = node('div', '', 'customer-footer');
+  const cancel = action('Закрыть', () => dialog.close());
+  const save = node('button', submitLabel);
+  save.type = 'submit';
+  footer.append(error, cancel, save);
+  form.append(node('h2', title), body, footer);
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.oncancel = (e) => {
+    if (save.disabled) e.preventDefault();
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    cancel.disabled = save.disabled = true;
+    body.inert = true;
+    error.textContent = '';
+    try {
+      if (await onSave()) dialog.close();
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      cancel.disabled = save.disabled = false;
+      body.inert = false;
+    }
+  };
+  return { dialog, body };
+}
+
+function clientEditor(client, saved) {
+  const inputs = {};
+  const available = state.routers.filter((r) => !r.client_id || r.client_id === client.id);
+  const selected = new Set(
+    available.filter((r) => client.id && r.client_id === client.id).map((r) => r.uuid)
+  );
+  let changed = false;
+  const { dialog, body } = customerDialog(
+    client.id ? 'Изменить клиента' : 'Новый клиент',
+    client.id ? 'Сохранить' : 'Добавить',
+    async () => {
+      const values = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value.trim()]));
+      if (!values.name) throw new Error('Укажите имя клиента.');
+      const data = { ...values, id: client.id };
+      if (changed) data.routers = [...selected];
+      const { id } = await api('/api/clients', 'POST', data);
+      if (changed) await loadRouters();
+      saved({ ...values, id });
+      return true;
+    }
+  );
+  const primary = node('div', '', 'customer-fields');
+  body.append(primary);
+  function input(parent, key, label, max, type = 'text') {
+    const control = field(parent, label, client[key] || '', type);
+    control.name = key;
+    control.maxLength = max;
+    inputs[key] = control;
+    return control;
   }
-  const assignment = block(root, 'Привязанные устройства');
-  const allowed = state.routers.filter((r) => !r.client_id || r.client_id === client.id);
-  const boxes = allowed.map((r) => [
-    r.uuid,
-    check(assignment, r.name + ' · ' + r.uuid, Boolean(client.id && r.client_id === client.id)),
-  ]);
-  assignment.append(
-    action(
-      'Сохранить',
-      async () => {
-        const values = Object.fromEntries(Object.entries(fields).map(([k, input]) => [k, input.value]));
-        await api('/api/clients', 'POST', {
-          id: client.id,
-          ...values,
-          routers: boxes.filter(([, b]) => b.checked).map(([uuid]) => uuid),
-        });
-        await loadRouters();
-        await clientsPage();
-      },
-      ''
-    ),
-    action('Отмена', clientsPage)
-  );
-  if (!client.id) return;
-  const cases = block(root, 'История обращений');
-  const device = choice([
-    ['', 'Все устройства'],
-    ...allowed.filter((r) => r.client_id === client.id).map((r) => [r.name, r.name]),
-  ]);
-  const note = field(cases, 'Описание и результат', '', 'textarea');
-  cases.append(
-    device,
-    action('Записать обращение', async () => {
-      await api(`/api/clients/${client.id}/cases`, 'POST', {
-        note: note.value,
-        router_name: device.value,
-      });
-      await clientEditor(client);
-    })
-  );
-  const items = await api(`/api/clients/${client.id}/cases`);
-  grid(
-    cases,
-    ['Дата', 'Автор', 'Устройство', 'Обращение'],
-    items.map((row) => [readableTime(row.stamp), row.actor, row.router_name, row.note])
-  );
+  const name = input(primary, 'name', 'Имя или организация *', 128);
+  name.required = true;
+  name.autofocus = true;
+  name.placeholder = 'Фамилия или название';
+  input(primary, 'contact', 'Контакт', 256).placeholder = 'Телефон, почта или мессенджер';
+  input(body, 'address', 'Адрес', 512).placeholder = 'Город, улица, дом';
+  const picker = node('div', '', 'customer-picker');
+  const chips = node('div', '', 'customer-chips');
+  const search = field(picker, 'Роутеры', '', 'search');
+  search.placeholder = available.length ? 'Найти по имени, IP, MAC или UUID' : 'Нет свободных роутеров';
+  search.disabled = !available.length;
+  const options = node('div', '', 'customer-options');
+  picker.append(chips, options);
+  body.append(picker);
+  function choose(show = false) {
+    options.hidden = !show;
+    const term = search.value.trim().toLowerCase();
+    options.replaceChildren();
+    chips.replaceChildren();
+    for (const router of available) {
+      const assigned = selected.has(router.uuid);
+      const description = [router.name, router.public_ip, router.mac_address, router.uuid].join(' ');
+      if (!assigned && (!show || !description.toLowerCase().includes(term))) continue;
+      if (!assigned && options.childElementCount >= 30) {
+        if (options.childElementCount === 30)
+          options.append(node('small', 'Уточните поиск, чтобы увидеть остальные роутеры.'));
+        continue;
+      }
+      const button = action(
+        assigned ? router.name + ' ×' : router.name,
+        () => {
+          changed = true;
+          if (assigned) selected.delete(router.uuid);
+          else selected.add(router.uuid);
+          search.value = '';
+          choose();
+          search.focus();
+        },
+        'secondary'
+      );
+      button.title = description;
+      button.onmousedown = (e) => e.preventDefault();
+      if (assigned) {
+        button.setAttribute('aria-label', 'Отвязать ' + router.name);
+        chips.append(button);
+      } else {
+        button.append(
+          node(
+            'small',
+            [router.public_ip, router.mac_address || router.uuid.slice(-8)].filter(Boolean).join(' · ')
+          )
+        );
+        options.append(button);
+      }
+    }
+    if (!options.childElementCount)
+      options.append(node('small', term ? 'Ничего не найдено' : 'Все доступные роутеры выбраны'));
+  }
+  search.oninput = search.onclick = () => choose(true);
+  dialog.addEventListener('click', (e) => {
+    if (!picker.contains(e.target)) options.hidden = true;
+  });
+  search.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      choose(true);
+      options.querySelector('button')?.focus();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (options.hidden) choose(true);
+      else if (options.querySelectorAll('button').length === 1) options.querySelector('button').click();
+    }
+  };
+  choose();
+  const extra = node('details', '', 'customer-extra');
+  const secondary = node('div', '', 'customer-fields');
+  extra.append(node('summary', 'Обслуживание, теги и заметки'), secondary);
+  input(secondary, 'provider', 'Провайдер', 128);
+  input(secondary, 'tags', 'Группы и теги', 256);
+  input(secondary, 'installed', 'Дата установки', 10, 'date');
+  input(secondary, 'until_date', 'Обслуживание до', 10, 'date');
+  input(extra, 'notes', 'Заметки', 2000, 'textarea').rows = 2;
+  body.append(extra);
+  dialog.showModal();
+}
+
+async function clientCases(client, assigned) {
+  const url = '/api/clients/' + client.id + '/cases';
+  const { dialog, body } = customerDialog('Обращения · ' + client.name, 'Записать', async () => {
+    if (!note.value.trim()) throw new Error('Добавьте описание обращения.');
+    await api(url, 'POST', { note: note.value.trim(), router_name: device.value });
+    note.value = '';
+    await history();
+    return false;
+  });
+  const device = choice([['', 'Все устройства'], ...assigned.map((r) => [r.name, r.name])]);
+  device.setAttribute('aria-label', 'Устройство');
+  body.append(device);
+  const note = field(body, 'Описание и результат', '', 'textarea');
+  note.maxLength = 4000;
+  note.required = true;
+  note.rows = 3;
+  const list = node('div', '', 'customer-cases');
+  body.append(list);
+  let request = 0;
+  async function history() {
+    const id = ++request;
+    try {
+      const items = await api(url);
+      if (id !== request) return;
+      list.replaceChildren();
+      if (!items.length) list.append(node('small', 'Обращений пока нет'));
+      for (const row of items) {
+        const item = node('article');
+        item.append(
+          node(
+            'small',
+            [readableTime(row.stamp), row.actor, row.router_name].filter(Boolean).join(' · ')
+          ),
+          node('p', row.note)
+        );
+        list.append(item);
+      }
+      list.scrollTop = 0;
+    } catch (err) {
+      if (id === request) list.textContent = err.message;
+    }
+  }
+  dialog.showModal();
+  await history();
 }
 
 async function accessPage() {
@@ -780,26 +1011,7 @@ async function sessionsPage() {
               : 'Завершённых сессий пока нет.'
           )
         );
-      nav.replaceChildren();
-      function link(label, n, title) {
-        const button = action(label, () => load(n, true));
-        button.disabled = n < 1 || n > data.pages || n === pageNumber;
-        if (title) button.setAttribute('aria-label', title);
-        else if (n === pageNumber) button.setAttribute('aria-current', 'page');
-        nav.append(button);
-      }
-      if (data.pages > 1) {
-        link('‹', pageNumber - 1, 'Предыдущая страница');
-        const visible = [1, pageNumber - 1, pageNumber, pageNumber + 1, data.pages];
-        let last = 0;
-        for (const n of visible) {
-          if (n <= last || n > data.pages) continue;
-          if (n > last + 1) nav.append(node('span', '…'));
-          link(String(n), n);
-          last = n;
-        }
-        link('›', pageNumber + 1, 'Следующая страница');
-      }
+      pageLinks(nav, pageNumber, data.pages, (n) => load(n, true));
       if (scroll) {
         rows.scrollTop = 0;
         if (panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: 'start' });

@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.auth import require_engineer
 from backend.schemas import MetricName
@@ -24,6 +24,13 @@ class Customer(BaseModel):
     tags: str = Field(default="", max_length=256)
     notes: str = Field(default="", max_length=2000)
     routers: list[UUID] = Field(default_factory=list, max_length=1000)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Укажите имя клиента")
+        return value.strip()
 
 
 @router.get("/clients")
@@ -51,7 +58,8 @@ def save_customer(data: Customer, request: Request):
                 (*fields.values(), cid),
             ).rowcount:
                 raise HTTPException(404, "Клиент удалён")
-            db.execute("UPDATE equipment SET client_id=NULL WHERE client_id=?", (cid,))
+            if "routers" in data.model_fields_set:
+                db.execute("UPDATE equipment SET client_id=NULL WHERE client_id=?", (cid,))
         for uuid in data.routers:
             if not db.execute(
                 """INSERT INTO equipment(router_id,client_id) SELECT id,? FROM routers WHERE uuid=?
