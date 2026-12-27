@@ -477,10 +477,10 @@ function setupMonitor(controls, search, list, refresh) {
   };
 }
 function compactMonitor(list, rows) {
-  list.replaceChildren();
+  const next = document.createDocumentFragment();
   const keys = ['cpu', 'ram', 'temp', 'ping', 'loss', 'wifi'];
   grid(
-    list,
+    next,
     ['Устройство', 'Статус', ...keys.map((k) => metrics[k][0]), 'CPU · тренд'],
     rows.map((r) => [
       action(r.name, () => devicePage(r.uuid)),
@@ -495,6 +495,7 @@ function compactMonitor(list, rows) {
       ),
     ])
   );
+  replaceListing(list, next);
 }
 const caseStates = [
   ['new', 'Новая'],

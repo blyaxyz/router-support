@@ -111,6 +111,14 @@ function overview(table = false, restore = false) {
   else resetPage();
   window.scrollTo(0, restore ? inventoryScroll : 0);
 }
+// Build the replacement off-screen and swap it in one step, retaining table offsets.
+function replaceListing(parent, content) {
+  const previous = parent.querySelector('.scroll-table');
+  const left = previous?.scrollLeft;
+  const top = previous?.scrollTop;
+  parent.replaceChildren(content);
+  if (left || top) parent.querySelector('.scroll-table')?.scrollTo(left, top);
+}
 function grid(parent, columns, rows) {
   const wrap = node('div', '', 'scroll-table');
   const table = node('table');
@@ -287,7 +295,7 @@ function inventoryCell(td, key, r) {
 function renderTable(rows) {
   const box = byId('table');
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
-  box.replaceChildren();
+  if (box.hidden || !rows.length) box.replaceChildren();
   if (box.hidden) return;
   const filters = [
     byId('filter').value,
@@ -352,7 +360,7 @@ function renderTable(rows) {
     td.append(tools);
     row.querySelectorAll('button').forEach((b, i) => (b.dataset.focus = r.uuid + '-' + i));
   }
-  box.append(table);
+  box.replaceChildren(table);
   if (focused)
     Array.from(box.querySelectorAll('button'))
       .find((b) => b.dataset.focus === focused)
@@ -667,69 +675,88 @@ async function backupPage(uuid = state.routers[0]?.uuid) {
   const isActive = () =>
     state.sessions.has(uuid) &&
     state.routers.some((router) => router.uuid === uuid && router.status === 'online');
-  const active = isActive();
-  refreshPage = () => {
-    if (!state.routers.some((router) => router.uuid === uuid)) return backupPage();
-    if (active !== isActive()) return backupPage(uuid);
-  };
   panel.append(
     node(
       'p',
       'Хранятся 10 последних копий network, wireless, dhcp, firewall и system. Для создания и восстановления нужна активная поддержка.'
     )
   );
-  if (active)
-    panel.append(
-      action(
-        'Создать копию',
-        async () => {
-          await api(`/api/routers/${uuid}/backups`, 'POST');
-          await backupPage(uuid);
-        },
-        ''
-      )
+  const create = action(
+    'Создать копию',
+    async () => {
+      await api(`/api/routers/${uuid}/backups`, 'POST');
+      await loadCopies();
+    },
+    ''
+  );
+  const listing = node('div');
+  panel.append(create, listing);
+  let active = isActive();
+  create.disabled = !active;
+  let request = 0;
+  let lastCopies;
+  refreshPage = () => {
+    if (!state.routers.some((router) => router.uuid === uuid)) return backupPage();
+    if (active === isActive()) return;
+    active = isActive();
+    create.disabled = !active;
+    for (const button of listing.querySelectorAll('.danger')) button.disabled = !active;
+    return loadCopies();
+  };
+  await loadCopies();
+  async function loadCopies() {
+    const id = ++request;
+    const copies = await api(`/api/routers/${uuid}/backups`);
+    if (!root.isConnected || request !== id) return;
+    const snapshot = JSON.stringify(copies);
+    if (lastCopies === snapshot) return;
+    lastCopies = snapshot;
+    if (!copies.length) return listing.replaceChildren(node('p', 'Копий пока нет'));
+    const next = document.createDocumentFragment();
+    grid(
+      next,
+      ['№', 'Дата', 'Автор', 'Причина', ''],
+      copies.map((c) => [
+        c.id,
+        readableTime(c.stamp),
+        c.actor,
+        c.reason,
+        admin()
+          ? action(
+              'Восстановить',
+              async () => {
+                if (
+                  !confirm(
+                    'Заменить конфигурацию из копии №' + c.id + '? Текущие файлы будут сохранены.'
+                  )
+                )
+                  return;
+                await api(`/api/routers/${uuid}/restore/${c.id}`, 'POST', { confirm: uuid });
+                alert('Файлы восстановлены. Проверьте конфигурацию перед перезапуском служб.');
+                await loadCopies();
+              },
+              'danger'
+            )
+          : '',
+      ])
     );
-  const copies = await api(`/api/routers/${uuid}/backups`);
-  if (!copies.length) return panel.append(node('p', 'Копий пока нет'));
-  grid(
-    panel,
-    ['№', 'Дата', 'Автор', 'Причина', ''],
-    copies.map((c) => [
-      c.id,
-      readableTime(c.stamp),
-      c.actor,
-      c.reason,
-      admin() && active
-        ? action(
-            'Восстановить',
-            async () => {
-              if (
-                !confirm('Заменить конфигурацию из копии №' + c.id + '? Текущие файлы будут сохранены.')
-              )
-                return;
-              await api(`/api/routers/${uuid}/restore/${c.id}`, 'POST', { confirm: uuid });
-              alert('Файлы восстановлены. Проверьте конфигурацию перед перезапуском служб.');
-              await backupPage(uuid);
-            },
-            'danger'
-          )
-        : '',
-    ])
-  );
-  if (copies.length < 2) return;
-  const opts = copies.map((c) => [c.id, '№ ' + c.id + ' · ' + readableTime(c.stamp)]);
-  const a = choice(opts, copies[1].id),
-    b = choice(opts),
-    diff = node('pre');
-  panel.append(
-    a,
-    b,
-    action('Сравнить', async () => {
-      const result = await api(`/api/routers/${uuid}/compare?first=${a.value}&second=${b.value}`);
-      diff.textContent = result.diff || 'В видимых полях различий нет';
-    }),
-    diff
-  );
+    for (const button of next.querySelectorAll('.danger')) button.disabled = !active;
+    if (copies.length < 2) return replaceListing(listing, next);
+    const opts = copies.map((c) => [c.id, '№ ' + c.id + ' · ' + readableTime(c.stamp)]);
+    const a = choice(opts, copies[1].id),
+      b = choice(opts),
+      diff = node('pre');
+    next.append(
+      a,
+      b,
+      action('Сравнить', async () => {
+        const result = await api(`/api/routers/${uuid}/compare?first=${a.value}&second=${b.value}`);
+        diff.textContent = result.diff || 'В видимых полях различий нет';
+      }),
+      diff
+    );
+    replaceListing(listing, next);
+  }
 }
 
 function pageLinks(nav, pageNumber, pages, navigate) {
@@ -1199,7 +1226,9 @@ async function sessionsPage() {
       info.textContent = data.total
         ? first + 1 + '–' + (first + data.items.length) + ' из ' + data.total
         : 'Нет записей';
+      const offset = rows.scrollTop;
       rows.replaceChildren(...data.items.map((s) => sessionRow(s, expanded)));
+      if (!scroll && offset) rows.scrollTop = offset;
       if (!data.total)
         rows.append(
           node(

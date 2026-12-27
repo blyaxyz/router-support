@@ -23,6 +23,8 @@ const { chromium } = require('playwright-core'),
         nfqws2: 1,
       };
       let active = true;
+      let holdActions;
+      let actionVersion = 0;
       const submissions = [];
       const serverSubmissions = [];
       let serverJob = null;
@@ -75,6 +77,29 @@ const { chromium } = require('playwright-core'),
           r.notes = route.request().postDataJSON().notes;
           return route.fulfill({ json: { notes: r.notes } });
         }
+        if (p.endsWith('/actions')) {
+          const version = ++actionVersion;
+          if (holdActions) await holdActions;
+          return route.fulfill({
+            json: Array.from({ length: 25 }, (_, i) => ({
+              id: i + 1,
+              kind: 'dns',
+              status: 'done',
+              due: now,
+              actor: 'admin',
+              detail: 'Версия ' + version,
+            })),
+          });
+        }
+        if (p.endsWith('/backups'))
+          return route.fulfill({
+            json: Array.from({ length: 10 }, (_, i) => ({
+              id: i + 1,
+              actor: 'admin',
+              stamp: now,
+              reason: 'Сохранение конфигурации '.repeat(5),
+            })),
+          });
         if (p === '/api/tasks')
           return route.fulfill({
             json: {
@@ -691,7 +716,39 @@ const { chromium } = require('playwright-core'),
       await page.evaluate(async () => await loadRouters());
       await page.getByText('87%', { exact: true }).waitFor();
       await section('Действия');
+      await device.locator('.scroll-table tbody tr').last().waitFor();
+      const scrollDown = () =>
+        page.evaluate(() => {
+          window.scrollTo(0, Math.floor((document.documentElement.scrollHeight - innerHeight) * 0.7));
+          return window.scrollY;
+        });
+      const y = () => page.evaluate(() => window.scrollY);
+      const beforeActions = await scrollDown();
+      assert(beforeActions > 500);
+      let releaseActions;
+      holdActions = new Promise((resolve) => {
+        releaseActions = resolve;
+      });
       active = false;
+      const requested = page.waitForRequest((req) => req.url().endsWith('/actions'));
+      await page.evaluate(async () => await loadRouters());
+      await requested;
+      assert.equal(await y(), beforeActions, 'position during refresh');
+      const moved = await page.evaluate(() => {
+        window.scrollBy(0, 90);
+        return window.scrollY;
+      });
+      releaseActions();
+      holdActions = null;
+      await device
+        .getByText('Версия ' + actionVersion, { exact: true })
+        .first()
+        .waitFor();
+      assert.equal(await y(), moved, 'late response must not undo user scrolling');
+      r.status = 'degraded';
+      await page.evaluate(async () => await loadRouters());
+      assert.equal(await y(), moved, 'position after status change');
+      r.status = 'online';
       await page.evaluate(async () => await loadRouters());
       await page.getByText('Восстановить SSH', { exact: true }).waitFor();
       assert.equal(await page.getByText('Перезагрузить роутер', { exact: true }).count(), 0);
@@ -704,6 +761,16 @@ const { chromium } = require('playwright-core'),
       await device.locator('canvas').waitFor();
       await section('Интернет');
       await device.getByText('Нет данных о подключении').waitFor();
+      await more('Резервные копии');
+      await device.getByText('Сравнить', { exact: true }).waitFor();
+      const backupOffset = await scrollDown();
+      assert(backupOffset > 0);
+      active = false;
+      await page.evaluate(async () => await loadRouters());
+      assert(await device.getByText('Создать копию',{exact:true}).isDisabled());
+      assert.equal(await y(), backupOffset, 'backup position on session end');
+      active = true;
+      await page.evaluate(async () => await loadRouters());
       await more('Настройки');
       await device.getByText('Политика устройства').waitFor();
       await more('Диагностика');

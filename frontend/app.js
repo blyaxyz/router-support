@@ -465,7 +465,6 @@ async function toggleSupport(uuid, button) {
       state.sessions.set(uuid, {...result,uuid,actor:profile.name});
       if (result.backup_warning) alert(result.backup_warning);
     }
-    render();
     refreshWorkspace();
     return true;
   } catch (error) {
@@ -478,10 +477,18 @@ async function toggleSupport(uuid, button) {
 }
 
 function refreshWorkspace() {
-  if (!refreshPage) return;
-  const pos = window.scrollY;
-  Promise.resolve(refreshPage()).catch(error => { byId('sync').textContent=error.message;byId('sync').classList.add('stale'); });
-  window.scrollTo(0, pos);
+  // Restore only synchronous layout changes. Never scroll back after a network wait.
+  const view = viewRevision;
+  const top = window.scrollY;
+  render();
+  if (refreshPage) {
+    Promise.resolve(refreshPage()).catch(error => {
+      if (view !== viewRevision) return;
+      byId('sync').textContent = error.message;
+      byId('sync').classList.add('stale');
+    });
+  }
+  if (view === viewRevision && window.scrollY !== top) window.scrollTo(0, top);
 }
 
 let inventoryVersion='initial';
@@ -530,7 +537,6 @@ async function loadRouters() {
       const dialog = byId(id);
       if (dialog.open && dialog.dataset.uuid && String(state.sessions.get(dialog.dataset.uuid)?.id) !== dialog.dataset.session) dialog.close();
     }
-    render();
     refreshWorkspace();
     byId('sync').classList.remove('stale');
     byId('sync').textContent = (desk.failed?'Часть данных недоступна · ':'Обновлено в ') + new Date().toLocaleTimeString('ru');

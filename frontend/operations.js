@@ -98,15 +98,12 @@ async function actionsPage(r) {
     result
   );
   if (!operator()) return;
-  const session = state.sessions.get(uuid);
-  if (!session)
-    health.append(
-      action('Восстановить SSH', async () => {
-        if (!confirm('Переподключить туннель ' + r.name + ' при следующем ответе агента?')) return;
-        await api(`/api/routers/${uuid}/repair`, 'POST');
-        await load();
-      })
-    );
+  const repair = action('Восстановить SSH', async () => {
+    if (!confirm('Переподключить туннель ' + r.name + ' при следующем ответе агента?')) return;
+    await api(`/api/routers/${uuid}/repair`, 'POST');
+    await load();
+  });
+  health.append(repair);
   const form = block(root, 'Изменения на роутере');
   const list = block(root, 'Задачи');
   const body = node('div');
@@ -120,23 +117,32 @@ async function actionsPage(r) {
       load
     );
   }
-  const signature = () =>
-    [
-      state.sessions.get(uuid)?.id,
-      state.sessions.get(uuid)?.external,
-      state.routers.find((x) => x.uuid === uuid)?.status,
-    ].join('/');
-  const current = signature();
-  refreshPage = async () => {
+  // Keep the task list mounted while the connection and permissions change.
+  let formSession;
+  function syncForm() {
+    const session = state.sessions.get(uuid);
+    repair.hidden = !!session;
+    const editable = session && !session.external && r.status === 'online' ? session.id : null;
+    if (formSession === editable) return;
+    formSession = editable;
+    form.replaceChildren(node('h3', 'Изменения на роутере'));
+    populateActions(form, r, session, load);
+  }
+  refreshPage = () => {
     const item = state.routers.find((x) => x.uuid === uuid);
     if (!item) return overview();
-    if (current !== signature()) return actionsPage(item);
-    if (body.querySelector('input:focus')) return;
+    r = item;
+    syncForm();
     summary.textContent =
       'HTTPS · ' + new Date(item.last_seen).toLocaleString('ru') + ' · порт ' + item.ssh_port;
-    return load();
+    if (!body.querySelector('input:focus')) return load();
   };
+  syncForm();
   liveTasks(root, load);
+  await load();
+}
+function populateActions(form, r, session, load) {
+  const uuid = r.uuid;
   if (session && !session.external && r.status === 'online') {
     form.append(
       node(
@@ -260,21 +266,21 @@ async function actionsPage(r) {
       })
     );
   } else form.append(node('p', 'Для изменений нужна своя активная сессия и связь по SSH.'));
-  await load();
 }
 async function networkPage(r, tab = 'lan') {
+  const root = toolPage(r, 'Локальная сеть и Wi-Fi', tab);
+  const content = node('div', '', 'network-content');
+  root.append(content);
   const available = () =>
     operator() && ownSession(r) && state.routers.find((x) => x.uuid === r.uuid)?.status === 'online';
-  if (!available()) {
-    const root = toolPage(r, 'Локальная сеть и Wi-Fi', tab);
-    refreshPage = () => {
-      if (available())
-        return networkPage(
-          state.routers.find((x) => x.uuid === r.uuid),
-          tab
-        );
-    };
-    block(root).append(
+  let shown;
+  function syncNetwork() {
+    const enabled = Boolean(available());
+    if (shown === enabled) return;
+    shown = enabled;
+    content.replaceChildren();
+    if (enabled) return showNetwork(content, r.uuid, tab, (value) => (tab = value));
+    block(content).append(
       node('h3', 'Локальная сеть и Wi-Fi'),
       node(
         'p',
@@ -283,11 +289,12 @@ async function networkPage(r, tab = 'lan') {
           : 'Данные локальной сети доступны инженеру в активной сессии.'
       )
     );
-    return;
   }
-  const uuid = r.uuid,
-    root = toolPage(r, 'Локальная сеть и Wi-Fi', tab),
-    bar = block(root),
+  refreshPage = syncNetwork;
+  await syncNetwork();
+}
+async function showNetwork(root, uuid, tab, onMode) {
+  const bar = block(root),
     radios = block(root),
     clients = block(root);
   const modes = node('div', '', 'network-modes');
@@ -297,15 +304,13 @@ async function networkPage(r, tab = 'lan') {
   modes.append(all, wifi);
   function switchMode(value) {
     tab = value;
+    onMode(tab);
     all.setAttribute('aria-pressed', String(tab === 'lan'));
     wifi.setAttribute('aria-pressed', String(tab === 'wifi'));
     radios.hidden = tab !== 'wifi';
     history.replaceState(null, '', '#router/' + uuid + '/' + tab);
     renderRows();
   }
-  refreshPage = () => {
-    if (!available()) return networkPage(state.routers.find((x) => x.uuid === uuid) || r, tab);
-  };
   const tools = node('div', '', 'station-search');
   bar.append(tools);
   const search = field(tools, 'Поиск по IP, MAC или имени', '', 'search');
@@ -664,13 +669,13 @@ Object.assign(taskStates, {
 const checks = ['internet', 'ipv6', 'speed', 'ssh'];
 
 function taskTable(box, rows, load) {
-  box.replaceChildren();
   if (!rows.length) {
-    box.append(node('p', 'Задач пока нет'));
+    box.replaceChildren(node('p', 'Задач пока нет'));
     return;
   }
+  const next = document.createDocumentFragment();
   grid(
-    box,
+    next,
     ['Задача', 'Запуск', 'Автор', 'Результат', 'Управление'],
     rows.map((t) => {
       const buttons = node('div', '', 'task-buttons');
@@ -755,6 +760,7 @@ function taskTable(box, rows, load) {
       return [heading, readableTime(t.due), t.actor, result, buttons];
     })
   );
+  replaceListing(box, next);
   updateClocks();
 }
 function updateClocks() {
