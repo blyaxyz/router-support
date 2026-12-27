@@ -90,3 +90,9 @@ CREATE TABLE IF NOT EXISTS case_activity(
  stamp INTEGER NOT NULL, actor TEXT, state TEXT
 );
 CREATE INDEX IF NOT EXISTS case_activity_router ON case_activity(router_id,stamp);
+
+CREATE TABLE IF NOT EXISTS server_samples (
+    stamp INTEGER PRIMARY KEY, cpu REAL, ram REAL, disk REAL, db INTEGER,
+    online INTEGER, devices INTEGER, sessions INTEGER, pending INTEGER,
+    updates INTEGER, errors INTEGER
+);

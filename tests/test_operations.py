@@ -208,3 +208,26 @@ def test_banner_partial(monkeypatch):
     monkeypatch.setattr(ops.socket, "create_connection", lambda *a, **kw: conn)
     assert ops.banner(22001)
     assert not ops.banner(22001)
+
+
+def test_server_samples_and_activity(site, monkeypatch):
+    from backend.services import infrastructure
+
+    client, state, _ = site
+    monkeypatch.setattr(infrastructure, "cpu", lambda: (200, 125))
+    with state.database.connect() as db:
+        db.execute("INSERT OR REPLACE INTO server_samples(stamp) VALUES(unixepoch()-90000)")
+        db.execute("INSERT INTO event_logs(created_at,level,category,message) VALUES(datetime('now'),'ERROR','test','failure')")
+        db.execute("INSERT INTO availability(router_id,status,observed_at) VALUES(1,'offline',datetime('now'))")
+        db.execute("INSERT INTO availability(router_id,status,observed_at) VALUES(1,'degraded',datetime('now'))")
+    infrastructure.record_sample(state.database, (100, 50))
+    data = client.get("/api/infrastructure?history=true", headers=ADMIN).json()
+    assert data["disk_total"] >= data["disk_used"] > 0
+    assert data["degraded"] == 1
+    assert data["online"] + data["offline"] + data["degraded"] + data["unknown"] == data["devices"]
+    assert data["errors_by_category"]["test"] == 1
+    assert data["history"][-1]["cpu"] == 25
+    assert data["history"][-1]["db"] > 0
+    with state.database.connect() as db:
+        assert not db.execute("SELECT 1 FROM server_samples WHERE stamp<=unixepoch()-86400").fetchone()
+    assert "history" not in client.get("/api/infrastructure", headers=ADMIN).json()

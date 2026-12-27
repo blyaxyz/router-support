@@ -419,65 +419,6 @@ async function showNetwork(root, uuid, tab, onMode) {
   );
   await load();
 }
-async function serverPage() {
-  const root = page('Состояние сервера', 'Сервер');
-  const bar = block(root),
-    stats = block(root),
-    services = block(root);
-  const tls = node('p', 'Проверяем сертификат…');
-  async function load() {
-    const begin = performance.now();
-    const x = await api('/api/infrastructure');
-    const latency = Math.round(performance.now() - begin);
-    stats.replaceChildren();
-    const tiles = node('div', '', 'op-tiles');
-    stats.append(tiles);
-    function tile(label, value, warn = false) {
-      const el = node('div');
-      el.append(node('small', label), node('strong', String(value ?? '—'), warn ? 'stale' : ''));
-      tiles.append(el);
-    }
-    for (const [k, title] of [
-      ['cpu', 'CPU'],
-      ['ram', 'ОЗУ'],
-      ['disk', 'Диск'],
-    ])
-      tile(title, x[k] == null ? '—' : x[k] + '%', x[k] >= 90);
-    tile('Свободно', prettySize(x.free));
-    tile('SQLite', prettySize(x.db));
-    tile(
-      'Изменение SQLite за сутки',
-      x.growth == null ? 'Нет замера' : (x.growth < 0 ? '−' : '+') + prettySize(Math.abs(x.growth))
-    );
-    tile('Открыто обратных портов', x.tunnels);
-    tile('Онлайн / всего', x.online + ' / ' + x.devices);
-    tile('Назначено портов', x.devices + ' / ' + x.ports, x.devices >= x.ports);
-    tile('Сессии', x.sessions);
-    tile('Обновления', x.updates);
-    tile('Задачи', x.pending);
-    tile('Ошибки задач за сутки', x.failures, x.failures > 0);
-    tile('Ошибки журнала за сутки', x.errors, x.errors > 0);
-    tile('API работает, мин', Math.floor(x.uptime / 60));
-    tile('Ответ со сбором метрик', latency + ' мс');
-    tile(
-      'Проверенная копия',
-      x.backup ? readableTime(x.backup) : 'Нет отметки',
-      !x.backup || sec() - x.backup > 129600
-    );
-    services.replaceChildren(node('h3', 'Службы · ' + new Date().toLocaleTimeString()), tls);
-    for (const [unit, status] of Object.entries(x.services || {}))
-      services.append(node('p', unit + ' · ' + status, status === 'failed' ? 'stale' : ''));
-  }
-  bar.append(action('Обновить', () => serverPage()));
-  refreshPage = load;
-  await load();
-  try {
-    const cert = await api('/api/certificate');
-    tls.textContent = 'TLS · ' + cert.days + ' дн. · ' + cert.domain;
-  } catch (e) {
-    tls.textContent = e.message;
-  }
-}
 const customerPriority = { '': 'Обычный', normal: 'Обычный', high: 'Высокий', urgent: 'Срочно' };
 function customerUtilities(panel, clients) {
   const controls = node('details');

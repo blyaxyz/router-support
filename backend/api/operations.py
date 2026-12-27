@@ -5,9 +5,7 @@ import csv
 import io
 import logging
 import re
-import shutil
 import socket
-import subprocess
 import time
 from pathlib import Path
 from typing import Literal
@@ -18,13 +16,13 @@ from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.fleet import CustomerFields
 from backend.auth import require_engineer
+from backend.services import infrastructure as server_metrics
 from backend.services.actions import CHECKS, GUARDED, script
 from backend.services.maintenance import remote, snapshot
 from backend.services.releases import number
 from backend.vault import vault
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_engineer)])
-started = time.time()
 
 
 def device(db, uuid):
@@ -607,6 +605,7 @@ async def worker(manager):
 
 
 async def housekeeping(manager):
+    previous = None
     last_hour = None
     while True:
         try:
@@ -622,6 +621,11 @@ async def housekeeping(manager):
                 last_hour = hour
         except Exception:
             logging.exception("Task queue unavailable")
+        try:
+            previous = await asyncio.to_thread(server_metrics.record_sample, manager.database, previous)
+        except Exception:
+            previous = None
+            logging.exception("Cannot sample server metrics")
         await asyncio.sleep(60)
 
 
@@ -834,66 +838,9 @@ def purge_stations(router_uuid: str, request: Request):
     return {"ok": True}
 
 
-def cpu():
-    values = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
-    return sum(values), values[3] + values[4]
-
-
 @router.get("/infrastructure")
-def infrastructure(request: Request):
-    st = request.app.state
-    disk = shutil.disk_usage(st.database.path.parent)
-    info = {
-        "disk": round(disk.used * 100 / disk.total),
-        "free": disk.free,
-        "db": st.database.path.stat().st_size,
-        "uptime": int(time.time() - started),
-    }
-    try:
-        mem = dict(re.findall(r"(\w+):\s+(\d+)", Path("/proc/meminfo").read_text()))
-        info["ram"] = round(100 - 100 * int(mem["MemAvailable"]) / int(mem["MemTotal"]))
-        total, idle = cpu()
-        time.sleep(0.15)
-        tt, ii = cpu()
-        if tt > total:
-            info["cpu"] = round(100 - 100 * (ii - idle) / (tt - total))
-    except (OSError, ValueError, KeyError, IndexError):
-        pass
-    try:
-        info["backup"] = int(Path("/var/lib/router-support-backup/verified").read_text())
-    except (OSError, ValueError):
-        pass
-    units = ["router-support", "sshd", "ssh", "apache2", "router-support-backup.timer"]
-    try:
-        states = subprocess.run(
-            ["systemctl", "is-active", *units], capture_output=True, timeout=2, text=True
-        ).stdout.splitlines()
-        info["services"] = dict(zip(units, states))
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    with st.database.connect() as db:
-        prev = db.execute(
-            "SELECT bytes FROM db_sizes WHERE hour <= unixepoch()/3600-24 ORDER BY hour DESC LIMIT 1"
-        ).fetchone()
-        if prev:
-            info["growth"] = info["db"] - prev[0]
-        info["tunnels"] = sum(
-            st.session_manager.tunnel_is_listening(x[0])
-            for x in db.execute("SELECT ssh_port FROM routers")
-        )
-        info.update(
-            dict(
-                db.execute("""SELECT (SELECT count(*) FROM routers) devices,
-        (SELECT count(*) FROM availability a WHERE status='online' AND id=(SELECT max(id) FROM availability WHERE router_id=a.router_id)) online,
-        (SELECT count(*) FROM support_sessions WHERE status='active') sessions,
-        (SELECT count(*) FROM releases_queue WHERE status IN ('queued','installing','verifying')) updates,
-        (SELECT count(*) FROM tasks WHERE status IN ('queued','running')) pending,
-        (SELECT count(*) FROM tasks WHERE status='failed' AND changed>=unixepoch()-86400) failures,
-        (SELECT count(*) FROM event_logs WHERE level='ERROR' AND unixepoch(created_at)>=unixepoch()-86400) errors""").fetchone()
-            )
-        )
-    info["ports"] = st.settings.reverse_port_end - st.settings.reverse_port_start + 1
-    return info
+def infrastructure(request: Request, history: bool = False):
+    return server_metrics.snapshot(request.app.state, history)
 
 
 @router.get("/clients/{cid}/files")

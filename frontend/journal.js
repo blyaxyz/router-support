@@ -343,19 +343,19 @@ const openJournal = (() => {
     clearTimeout(debounce);
     revision++;
   });
-  function reset(uuid = '', session = '') {
-    level = '';
+  function reset(uuid = '', session = '', filters = {}) {
+    level = filters.level || '';
     previous = null;
     el('context').hidden = true;
-    setFields({ device: uuid, session });
+    setFields({ device: uuid, session, period: filters.period });
     load();
   }
   el('reset').onclick = () => reset();
   byId('open-logs').onclick = () => openJournal();
-  return (uuid = '', session = '') => {
+  return (uuid = '', session = '', filters = {}) => {
     if (!admin()) return;
     dialog.showModal();
-    reset(uuid, session);
+    reset(uuid, session, filters);
     clearInterval(timer);
     timer = setInterval(checkNew, 5000);
   };

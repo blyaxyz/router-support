@@ -13,6 +13,7 @@ lint:
 	node --check frontend/workspace.js
 	node --check frontend/support.js
 	node --check frontend/updates.js
+	node --check frontend/server.js
 	node --check frontend/login.js
 	python3 -m compileall -q backend tests
 

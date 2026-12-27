@@ -629,13 +629,13 @@ for (const id of ['filter', 'sort', 'group']) byId(id).onchange = resetPage;
 
 byId('alerts').querySelector('button').onclick = () => { byId('alerts').hidden = true; };
 setInterval(() => {
-  if (byId('auto').checked && !document.hidden && !loading && !changingSession &&
+  if (byId('auto').checked && !byId('server-view') && !document.hidden && !loading && !changingSession &&
       !savingNotes.size) {
     loadRouters();
     loadReleases();
   }
 }, 30000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && byId('auto').checked && !loading && !changingSession && profile.role) loadRouters();
+  if (!document.hidden && byId('auto').checked && !byId('server-view') && !loading && !changingSession && profile.role) loadRouters();
 });
 startWorkspace();

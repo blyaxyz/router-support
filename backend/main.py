@@ -212,6 +212,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def journal_script(request: Request):
             return protected_file(request, "journal.js")
 
+        @app.get("/server.js", include_in_schema=False)
+        def server_script(request: Request):
+            return protected_file(request, "server.js")
+
         @app.get("/updates.js", include_in_schema=False)
         def updates_script(request: Request):
             return protected_file(request, "updates.js")

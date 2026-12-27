@@ -1,6 +1,7 @@
 let profile = {};
 let viewRevision = 0;
 let refreshPage;
+let disposePage;
 const workspace = byId('workspace');
 const nav = byId('nav');
 const readableTime = (stamp) => new Date(stamp * 1000).toLocaleString('ru');
@@ -80,6 +81,8 @@ function clearDeviceURL() {
 function page(title, key) {
   if (!byId('overview').hidden) inventoryScroll = window.scrollY;
   clearDeviceURL();
+  disposePage?.();
+  disposePage = null;
   viewRevision++;
   refreshPage = null;
   workspace.hidden = false;
@@ -94,6 +97,8 @@ function page(title, key) {
 }
 function overview(restore = false) {
   clearDeviceURL();
+  disposePage?.();
+  disposePage = null;
   viewRevision++;
   refreshPage = null;
   workspace.replaceChildren();

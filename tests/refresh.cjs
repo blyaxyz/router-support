@@ -24,6 +24,9 @@ const { chromium } = require('playwright-core'),
         nfqws2: 1,
       };
       let active = true;
+      let serverCalls = 0,
+        failServer = false;
+
       let holdActions;
       let actionVersion = 0;
       const submissions = [];
@@ -137,10 +140,42 @@ const { chromium } = require('playwright-core'),
           });
         if (p.endsWith('/timeline'))
           return route.fulfill({ json: [{ kind: 'Связь', stamp: now, detail: 'degraded' }] });
-        if (p.endsWith('/infrastructure'))
+        if (p === '/api/certificate')
+          return route.fulfill({ json: { domain: 'panel.test', days: 12, expires: now + 12 * 86400 } });
+        if (p === '/api/infrastructure') {
+          serverCalls++;
+          if (failServer) return route.fulfill({ status: 503, json: { detail: 'Тестовый сбой' } });
           return route.fulfill({
-            json: { devices: 100, online: 98, services: { 'router-support': 'active' } },
+            json: {
+              stamp: now,
+              cpu: 42,
+              ram: 55,
+              disk: 50,
+              db: 1024000,
+              devices: 100,
+              online: 98,
+              offline: 1,
+              degraded: 1,
+              cores: 4,
+              services: { 'router-support': 'active', ssh: 'active', sshd: 'inactive' },
+              sessions: 1,
+              errors: 3,
+              failures: 1,
+              pending: 2,
+              updates: 0,
+              errors_by_category: { ssh_tunnel: 3 },
+              backup: now - 7200,
+              history:
+                u.searchParams.get('history') === 'true'
+                  ? [
+                      { stamp: now - 7200, cpu: 95 },
+                      { stamp: now - 120, cpu: 20 },
+                      { stamp: now - 60, cpu: 60 },
+                    ]
+                  : undefined,
+            },
           });
+        }
         if (p.endsWith('/files')) return route.fulfill({ json: { free: 10485760, files: [] } });
         if (p.endsWith('/scp'))
           return route.fulfill({
@@ -277,10 +312,7 @@ const { chromium } = require('playwright-core'),
           });
         if (p.endsWith('/timeline'))
           return route.fulfill({ json: [{ kind: 'Связь', stamp: now, detail: 'degraded' }] });
-        if (p.endsWith('/infrastructure'))
-          return route.fulfill({
-            json: { devices: 100, online: 98, services: { 'router-support': 'active' } },
-          });
+
         if (p.endsWith('/files')) json = { free: 34500000, files: [{ name: 'example', bytes: 12 }] };
         if (p === '/api/updates/check') releaseChecks++;
         if (p === '/api/updates' || p === '/api/updates/check')
@@ -978,7 +1010,32 @@ const { chromium } = require('playwright-core'),
       await page.locator('.guard-clock').waitFor();
       await page.getByText('Откатить', { exact: true }).waitFor();
       await navigate('Сервер');
-      await page.getByText('98 / 100', { exact: true }).waitFor();
+      const serverView = page.locator('#server-view');
+      await serverView.getByText('98 / 100', { exact: true }).waitFor();
+      await serverView.getByText('Среднее · 40%').waitFor();
+      await serverView.locator('[data-check=services]').getByText('2 / 2').waitFor();
+      const graph = serverView.getByRole('slider');
+      await graph.press('ArrowLeft');
+      assert.match(await graph.getAttribute('aria-valuetext'), /20%/);
+      await serverView.getByText('6 ч', { exact: true }).click();
+      await serverView.getByText('Пик · 95%').waitFor();
+      await serverView.locator('[data-check=tls]').click();
+      await serverView.getByText('panel.test', { exact: true }).waitFor();
+      await serverView.locator('[data-metric=errors]').click();
+      await serverView.getByText('Ошибки в журнале').click();
+      await page.waitForFunction(() =>
+        document.querySelector('#journal-count').textContent.includes('из 1')
+      );
+      assert.equal(logQueries.at(-1).level, 'ERROR');
+      assert.equal(await page.locator('#journal-period').inputValue(), '24');
+      await page.locator('#logs-close').click();
+      const cadence = serverView.locator('.infra-head select');
+      assert.equal(await cadence.inputValue(), '30');
+      failServer = true;
+      await serverView.getByRole('button', { name: 'Обновить', exact: true }).click();
+      await serverView.getByText(/Тестовый сбой/).waitFor();
+      assert(await serverView.getByText('98 / 100', { exact: true }).isVisible());
+      failServer = false;
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       if (width === 1440) {
         await page.clock.install();
@@ -995,6 +1052,21 @@ const { chromium } = require('playwright-core'),
         await page.waitForFunction(() => !loading);
         assert.equal(await page.evaluate(() => revision), revisionBefore + 2);
         await page.locator('#auto').uncheck();
+        await navigate('Сервер');
+        await serverView.locator('.infra-plot svg').waitFor();
+        const calls = serverCalls;
+        await page.clock.fastForward(31000);
+        await page.waitForFunction(() => !document.querySelector('.infra-head button').disabled);
+        assert.equal(serverCalls, calls + 1);
+        await cadence.selectOption('0');
+        await page.clock.fastForward(65000);
+        assert.equal(serverCalls, calls + 1);
+        await cadence.selectOption('15');
+        await page.waitForFunction(() => !document.querySelector('.infra-head button').disabled);
+        assert.equal(serverCalls, calls + 2);
+        await navigate('Обзор');
+        await page.clock.fastForward(30000);
+        assert.equal(serverCalls, calls + 2);
         for (actor of [
           { role: 'observer', name: 'viewer' },
           { role: 'engineer', name: 'tech', scope: r.uuid },
