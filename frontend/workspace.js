@@ -814,8 +814,113 @@ function linkCustomer(router, clients, saved) {
   show();
   dialog.showModal();
 }
-async function clientsPage() {
-  const root = page('Клиенты', 'Клиенты');
+function clientsPage() {
+  return supportPage('customers');
+}
+function ticketsPage() {
+  return supportPage('tickets');
+}
+function sessionsPage() {
+  return supportPage('sessions');
+}
+function tasksPage() {
+  return supportPage('tasks');
+}
+function customerPage(client) {
+  return supportPage('customers', client);
+}
+
+function supportCounts() {
+  const cases = canCustomers() ? desk.open_count : null;
+  railCount(
+    'support',
+    cases ?? state.sessions.size,
+    cases == null ? 'Активных сессий' : 'Открытых заявок'
+  );
+  for (const [id, value, hint] of [
+    ['tickets', cases, 'Открытые заявки'],
+    ['customers', customerMap.size, 'Всего клиентов'],
+    ['sessions', state.sessions.size, 'Активные сессии'],
+  ]) {
+    const target = byId('support-count-' + id);
+    if (!target) continue;
+    target.hidden = value == null;
+    target.textContent = value > 999 ? '999+' : (value ?? '');
+    target.title = hint;
+  }
+}
+function supportPage(id, client) {
+  let hub = workspace.querySelector('.support-hub');
+  if (!hub) {
+    hub = page('Поддержка', 'Поддержка');
+    hub.classList.add('support-hub');
+    const tabs = node('nav', '', 'support-tabs');
+    tabs.setAttribute('aria-label', 'Разделы поддержки');
+    hub.append(tabs);
+    const views = [];
+    if (canCustomers())
+      views.push(['tickets', 'Заявки', renderTickets], ['customers', 'Клиенты', renderClientsPanel]);
+    views.push(['sessions', 'Сессии', renderSessions]);
+    if (operator()) views.push(['tasks', 'Задачи', renderTasks]);
+    const panels = new Map();
+    for (const [key, title, renderView] of views) {
+      const button = action('', () => hub.selectView(key), 'secondary');
+      const badge = node('span', '', 'support-count');
+      badge.id = 'support-count-' + key;
+      badge.hidden = true;
+      button.setAttribute('aria-label', title);
+      button.append(railIcon(key), node('span', title), badge);
+      tabs.append(button);
+      const panel = node('section', '', 'support-panel');
+      panel.id = 'support-' + key;
+      panel.setAttribute('aria-label', title);
+      panel.hidden = true;
+      button.setAttribute('aria-controls', panel.id);
+      hub.append(panel);
+      panels.set(key, { button, panel, renderView });
+    }
+    const detail = node('section', '', 'support-panel customer-profile');
+    detail.hidden = true;
+    hub.append(detail);
+    hub.selectView = async (key, customer) => {
+      if (!hub.isConnected) return;
+      if (!panels.has(key)) key = views[0][0];
+      if (key !== 'customers') customer = null;
+      storePref('support-view', key);
+      for (const [name, { button, panel }] of panels) {
+        panel.hidden = name !== key || !!customer;
+        button.setAttribute('aria-pressed', String(name === key));
+      }
+      detail.hidden = !customer;
+      detail.replaceChildren();
+      const { panel, renderView } = panels.get(key);
+      refreshPage = customer ? null : () => panel.refresh?.();
+      supportCounts();
+      if (hub.getBoundingClientRect().top < 0) hub.scrollIntoView();
+      if (customer) {
+        const card = node('div', '', 'client-profile-body');
+        detail.append(card);
+        return renderCustomer(card, customer);
+      }
+      if (panel.initialized) return panel.refresh?.();
+      panel.initialized = true;
+      try {
+        await renderView(panel);
+      } catch (error) {
+        panel.initialized = false;
+        panel.refresh = null;
+        panel.replaceChildren(
+          node('p', error.message),
+          action('Повторить', () => hub.selectView(key))
+        );
+      }
+    };
+  }
+  return hub.selectView(id || pref('support-view', 'tickets'), client);
+}
+
+async function renderClientsPanel(root) {
+  root.replaceChildren();
   const panel = block(root);
   panel.classList.add('customers');
   const tools = node('div', '', 'customer-tools');
@@ -840,6 +945,7 @@ async function clientsPage() {
   const clients = await api('/api/clients');
   if (!root.isConnected) return;
   customerMap = new Map(clients.map((c) => [c.id, c]));
+  supportCounts();
   function refreshUtilities() {
     utilities.replaceChildren();
     customerUtilities(utilities, clients);
@@ -963,9 +1069,7 @@ async function clientsPage() {
         action('Карточка', () => customerPage(client)),
         cases
       );
-      if (assigned.length)
-        tools.append(action('Роутеры · ' + assigned.length, () => clientDevices(client)));
-      else
+      if (!assigned.length)
         tools.append(
           action('Привязать', () => clientEditor(client, saved, null, true), 'secondary link-router')
         );
@@ -1002,7 +1106,7 @@ async function clientsPage() {
     renderClients();
     list.scrollTop = 0;
   };
-  refreshPage = () => {
+  root.refresh = () => {
     if (desk.failed) return;
     clients.splice(0, clients.length, ...customerMap.values());
     refreshUtilities();
@@ -1313,9 +1417,10 @@ function sessionRow(s, expanded) {
   return row;
 }
 
-async function sessionsPage() {
-  const root = page('Сессии', 'Сессии');
+async function renderSessions(root) {
+  root.replaceChildren();
   const active = block(root);
+  active.classList.add('live-sessions');
   active.hidden = true;
   const panel = block(root);
   panel.classList.add('session-history');
@@ -1366,10 +1471,11 @@ async function sessionsPage() {
         [...root.querySelectorAll('.session-row[open]')].map((r) => r.dataset.id)
       );
       active.hidden = !data.active.length;
-      active.replaceChildren(
-        node('h3', 'Сейчас активны · ' + data.active.length),
-        ...data.active.map((s) => sessionRow(s, expanded))
-      );
+      const activeRows = node('div', '', 'session-rows');
+      activeRows.append(...data.active.map((s) => sessionRow(s, expanded)));
+      const activeOffset = active.querySelector('.session-rows')?.scrollTop || 0;
+      active.replaceChildren(node('h3', 'Сейчас активны · ' + data.active.length), activeRows);
+      activeRows.scrollTop = activeOffset;
       snapshot = data.snapshot;
       pageNumber = data.page;
       const first = (pageNumber - 1) * Number(size.value);
@@ -1415,7 +1521,7 @@ async function sessionsPage() {
     debounce = setTimeout(reset, 250);
   };
   status.onchange = size.onchange = reset;
-  refreshPage = () => load();
+  root.refresh = () => load();
   await load();
 }
 async function updatePage() {
@@ -1544,6 +1650,8 @@ async function updatePage() {
   await refresh(jobs.items);
 }
 const railPaths = {
+  support:
+    'M3 14v-3a9 9 0 0 1 18 0v5a4 4 0 0 1-4 4h-3 M3 11h4v6H5a2 2 0 0 1-2-2z M21 11h-4v6h4 M10 20h4',
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   routers: 'M5 13h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2 M6 13V5m12 8V5M7 16.5h.1m3 0h.1m4 0h3',
   monitor: 'M2 12h5l3-8 4 16 3-8h5',
@@ -1655,7 +1763,7 @@ function setupRail() {
       count.setAttribute('aria-hidden', 'true');
       b.append(railIcon(id), node('span', title, 'rail-text'), count);
       part.append(b);
-      if (['overview', 'sessions', 'updates'].includes(id)) {
+      if (['overview', 'support', 'updates'].includes(id)) {
         const shortcut = action('', go, 'rail-item');
         shortcut.dataset.section = title;
         shortcut.append(railIcon(id), node('span', title));
@@ -1664,13 +1772,10 @@ function setupRail() {
     }
     nav.append(part);
   }
-  section('Сеть', [['overview', 'Обзор', () => overview()]]);
-  const support = [];
-  if (canCustomers())
-    support.push(['customers', 'Клиенты', clientsPage], ['tickets', 'Заявки', ticketsPage]);
-  support.push(['sessions', 'Сессии', sessionsPage]);
-  if (operator()) support.push(['tasks', 'Задачи', tasksPage]);
-  section('Поддержка', support);
+  section('Работа', [
+    ['overview', 'Обзор', () => overview()],
+    ['support', 'Поддержка', () => supportPage()],
+  ]);
   const system = [];
   if (operator()) system.push(['backups', 'Копии', () => backupPage()]);
   system.push(['updates', 'Обновления', updatePage]);

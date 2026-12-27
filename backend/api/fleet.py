@@ -103,13 +103,18 @@ def save_customer(data: Customer, request: Request):
     return {"id": cid}
 
 
-def tickets(db, client_id, page, size, state, q):
+def tickets(db, client_id, page, size, state, q, assignee=None):
     cond = " WHERE 1=1"
     params = []
     if client_id is not None:
         cond += " AND t.client_id=?"
         params.append(client_id)
-    if state:
+    if assignee is not None:
+        cond += " AND t.assignee=?"
+        params.append(assignee)
+    if state == "open":
+        cond += " AND t.state NOT IN ('closed','resolved')"
+    elif state:
         cond += " AND t.state=?"
         params.append(state)
     if q.strip():
@@ -149,9 +154,11 @@ def ticket_list(
     page: int = Query(1, ge=1),
     state: str = "",
     q: str = Query("", max_length=160),
+    mine: bool = False,
 ):
     with request.app.state.database.connect() as db:
-        return tickets(db, None, page, 15, state, q)
+        assignee = request.state.actor["name"] if mine else None
+        return tickets(db, None, page, 15, state, q, assignee)
 
 
 class Case(BaseModel):

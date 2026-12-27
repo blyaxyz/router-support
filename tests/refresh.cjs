@@ -170,9 +170,24 @@ const { chromium } = require('playwright-core'),
             if (data.routers) r.client_id = data.routers.includes(r.uuid) ? json.id : null;
           } else json = customers;
         }
-        if (p.endsWith('/cases')) {
+        if (p === '/api/cases') {
+          const items = cases.filter(
+            (t) =>
+              (u.searchParams.get('mine') !== 'true' || t.assignee === actor.name) &&
+              (!u.searchParams.get('q') || t.note.includes(u.searchParams.get('q')))
+          );
+          json = { items, page: 1, pages: 1, total: items.length };
+        } else if (p.endsWith('/cases')) {
           if (route.request().method() === 'POST') {
-            cases.push({ ...route.request().postDataJSON(), actor: 'admin', stamp: now });
+            const cid = Number(p.split('/')[3]);
+            cases.push({
+              ...route.request().postDataJSON(),
+              id: cases.length + 1,
+              client_id: cid,
+              client: customers.find((c) => c.id === cid).name,
+              actor: 'admin',
+              stamp: now,
+            });
             json = { saved: true };
           } else json = cases;
         }
@@ -318,11 +333,22 @@ const { chromium } = require('playwright-core'),
         await page.locator('#nav').getByRole('button', { name: title, exact: true }).click();
         assert(!(await page.locator('#rail-drawer').isVisible()));
       };
-      assert.equal(await page.locator('#nav .rail-item').count(), 11);
+      const support = async (name) => {
+        const tabs = page.locator('.support-tabs');
+        if (!(await tabs.isVisible())) await navigate('Поддержка');
+        const b = tabs.getByRole('button', { name, exact: true });
+        await b.click();
+        assert.equal(await b.getAttribute('aria-pressed'), 'true');
+        assert(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          'support overflow ' + name + ' ' + width
+        );
+      };
+      assert.equal(await page.locator('#nav .rail-item').count(), 8);
       await page.locator('#rail-overview[aria-current="page"]').waitFor({ state: 'attached' });
       await page.locator('#rail-updates .rail-count:not([hidden])').waitFor({ state: 'attached' });
       if (mobile) {
-        await page.locator('#quick-nav [data-section="Сессии"]').click();
+        await page.locator('#quick-nav [data-section="Поддержка"]').click();
         await page.locator('#quick-nav [data-section="Обзор"]').click();
         await page.locator('#rail-open').click();
         assert.equal(await page.locator('#rail-open').getAttribute('aria-expanded'), 'true');
@@ -588,7 +614,7 @@ const { chromium } = require('playwright-core'),
       assert.equal(await page.locator('.monitor-device').count(), 1);
       await page.locator('#clear-filters').click();
       await mode('cards');
-      await navigate('Клиенты');
+      await support('Клиенты');
       await page.locator('.customer-row').first().waitFor();
       assert.equal(await page.locator('.customer-row').count(), width <= 600 ? 5 : 10);
       await page.getByLabel('Следующая страница').click();
@@ -643,15 +669,33 @@ const { chromium } = require('playwright-core'),
       await saved.getByText('Обращения').click();
       await editor.locator('textarea').fill('Проверено');
       await editor.getByText('Записать').click();
-      await editor.locator('article').getByText('Проверено').waitFor();
+      await editor.locator('article summary').getByText('Проверено').waitFor();
       await editor.getByText('Закрыть').click();
+      await support('Заявки');
+      const tickets = page.locator('#support-tickets');
+      await tickets.locator('.ticket summary').first().click();
+      await tickets.getByText('Изменить заявку').waitFor();
+      await tickets.getByText('Мои', { exact: true }).click();
+      await tickets.getByText('Новая заявка', { exact: true }).click();
+      await editor.getByLabel('Найти клиента').fill('магазин');
+      assert.equal(await editor.getByLabel('Клиент', { exact: true }).inputValue(), '14');
+      await editor.locator('textarea').fill('Новая проверка');
+      await editor.getByText('Записать').click();
+      await tickets.locator('.ticket').nth(1).waitFor();
+      await support('Клиенты');
+      assert.equal(await clientSearch.inputValue(), 'office');
+      await support('Заявки');
+      assert.equal(
+        await tickets.getByText('Мои', { exact: true }).getAttribute('aria-pressed'),
+        'true'
+      );
       await navigate('Переезд');
       await page.getByText('Подключён', { exact: true }).first().waitFor();
       await page.getByLabel('Состояние переезда').selectOption('waiting');
       await page.getByText('Offline', { exact: true }).first().waitFor();
       assert.equal(await page.locator('.move-command').count(), 3);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      await navigate('Сессии');
+      await support('Сессии');
       const history = page.locator('.session-history');
       const pageSize = width <= 600 ? 5 : 10;
       await page.locator('.session-state.active').waitFor();
@@ -666,6 +710,11 @@ const { chromium } = require('playwright-core'),
         await history.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
         'session overflow ' + width
       );
+      await support('Задачи');
+      await page.locator('.support-task summary').click();
+      await page.evaluate(async () => await loadRouters());
+      assert(await page.locator('.support-task details[open]').isVisible());
+      await support('Сессии');
       await session.getByText('Журнал сессии').click();
       await event.waitFor();
       assert.equal(await journal.locator('#journal-session').inputValue(), String(125 - pageSize));
@@ -858,10 +907,13 @@ const { chromium } = require('playwright-core'),
       await device.getByText('Запустить диагностику').waitFor();
       await more('Хронология');
       await page.locator('.op-event').waitFor();
-      await navigate('Клиенты');
+      await support('Клиенты');
       await page.locator('.customer-row').first().getByText('Карточка', { exact: true }).click();
-      await page.getByText('Документы и фотографии', { exact: true }).waitFor();
-      await navigate('Задачи');
+      await page.getByText('Документы и фотографии', { exact: true }).click();
+      await page.getByText('Загрузить', { exact: true }).waitFor();
+      await click('← Клиенты');
+      assert(await page.locator('.customer-list').isVisible());
+      await support('Задачи');
       await page.locator('.guard-clock').waitFor();
       await page.getByText('Откатить', { exact: true }).waitFor();
       await navigate('Сервер');
@@ -891,8 +943,15 @@ const { chromium } = require('playwright-core'),
           const sections = await page
             .locator('#nav .rail-item')
             .evaluateAll((items) => items.map((b) => b.dataset.section));
-          const extra = actor.role === 'observer' ? [] : ['Задачи', 'Копии'];
-          assert.deepEqual(sections, ['Обзор', 'Сессии', ...extra, 'Обновления']);
+          const extra = actor.role === 'observer' ? [] : ['Копии'];
+          assert.deepEqual(sections, ['Обзор', 'Поддержка', ...extra, 'Обновления']);
+          await navigate('Поддержка');
+          assert.deepEqual(
+            await page
+              .locator('.support-tabs button')
+              .evaluateAll((items) => items.map((b) => b.getAttribute('aria-label'))),
+            actor.role === 'observer' ? ['Сессии'] : ['Сессии', 'Задачи']
+          );
         }
       }
       assert.deepEqual(errors, []);

@@ -563,40 +563,67 @@ function customerUtilities(panel, clients) {
   );
   panel.prepend(controls);
 }
-async function customerPage(c) {
-  const root = page(c.name, 'Клиенты');
+async function renderCustomer(root, c) {
   const devices = state.routers.filter((r) => r.client_id === c.id);
-  const bar = block(root);
+  const panel = block(root);
+  const bar = node('div', '', 'client-profile-head');
   bar.append(
     action('← Клиенты', clientsPage),
+    node('h2', c.name),
     action('Изменить', () => clientEditor(c, customerPage)),
     action('Обращения', () => clientCases(c, devices))
   );
-  if (c.instructions) bar.append(node('pre', 'Инструкция для инженера\n' + c.instructions));
-  const summary = block(root, 'Обслуживание · ' + customerPriority[c.priority || '']);
-  const tiles = node('div', '', 'op-tiles');
+  panel.append(bar);
+  const contacts = node('div', '', 'client-contacts');
+  for (const value of [c.contact, c.address])
+    if (value) contacts.append(node('span', value), copyText(value));
+  panel.append(contacts);
+  function section(title, open = false) {
+    const item = node('details', '', 'client-section');
+    item.open = open;
+    item.append(node('summary', title));
+    panel.append(item);
+    return item;
+  }
+  const summary = section(
+    'Обслуживание · ' +
+      customerPriority[c.priority || ''] +
+      (c.instructions ? ' · Есть инструкция' : '')
+  );
+  const tiles = node('dl', '', 'client-facts');
   for (const [k, v] of [
-    ['Контакты', [c.contact, c.contacts].filter(Boolean).join('\n')],
-    ['Объекты', [c.address, c.sites].filter(Boolean).join('\n')],
+    ['Другие контакты', c.contacts],
+    ['Объекты', c.sites],
     ['Провайдер', c.provider],
+    ['Установка', c.installed],
     ['Обслуживание до', c.until_date],
     ['Напомнить', c.reminder],
     ['Группы', c.tags],
-  ]) {
-    const el = node('div');
-    el.append(node('small', k), node('strong', v || '—'));
-    tiles.append(el);
-  }
-  summary.append(tiles, node('p', c.notes || ''));
-  const routers = block(root, 'Роутеры · ' + devices.length);
-  routers.append(action('Привязать роутер', () => clientEditor(c, customerPage, null, true)));
-  for (const r of devices)
-    routers.append(
-      action(r.name + ' · ' + labels[r.status], () => devicePage(r.uuid)),
-      action('Хронология · ' + r.name, () => timelinePage(r))
+    ['Инструкция', c.instructions],
+    ['Заметки', c.notes],
+  ])
+    if (v) {
+      const dd = node('dd', v);
+      dd.append(copyText(v));
+      tiles.append(node('dt', k), dd);
+    }
+  summary.append(tiles.childElementCount ? tiles : node('p', 'Дополнительные данные не указаны'));
+  const routers = section('Роутеры · ' + devices.length, true);
+  const rows = node('div', '', 'support-list linked-devices');
+  for (const r of devices) {
+    const row = node('div', '', 'linked-device');
+    row.append(
+      action(r.name, () => devicePage(r.uuid), 'quiet-action'),
+      node('span', labels[r.status], 'status ' + r.status),
+      action('Хронология', () => timelinePage(r))
     );
-  const history = block(root, 'Последние обращения');
-  const files = block(root, 'Документы и фотографии');
+    rows.append(row);
+  }
+  routers.append(
+    rows,
+    action('Привязать роутер', () => clientEditor(c, customerPage, null, true))
+  );
+  const files = section('Документы и фотографии');
   const input = field(files, 'PDF, JPEG, PNG · до 5 МиБ, до 10 файлов', '', 'file');
   input.accept = '.jpg,.jpeg,.pdf,.png';
   const list = node('div');
@@ -636,9 +663,6 @@ async function customerPage(c) {
     list
   );
   await loadFiles();
-  const cases = await api(`/api/clients/${c.id}/cases?page=1`);
-  for (const item of cases.items || []) history.append(caseRow(item, () => customerPage(c)));
-  if (!cases.total) history.append(node('p', 'Обращений пока нет'));
 }
 
 Object.assign(taskNames, {
@@ -675,98 +699,126 @@ function taskTable(box, rows, load) {
     return;
   }
   const next = document.createDocumentFragment();
-  grid(
-    next,
-    ['Задача', 'Запуск', 'Автор', 'Результат', 'Управление'],
-    rows.map((t) => {
-      const buttons = node('div', '', 'task-buttons');
-      const uuid = t.uuid;
-      const mine = t.actor === profile.name;
-      const result = node('div');
-      const heading = node('div');
-      heading.append(
-        node('strong', '#' + t.id + ' · ' + (taskNames[t.kind] || t.kind)),
-        node('p', (t.previous ? t.previous + ' → ' : '') + t.value)
-      );
-      if (t.name)
-        heading.append(action(t.name, () => actionsPage(state.routers.find((x) => x.uuid === uuid))));
-      result.append(node('strong', taskStates[t.status] || t.status), node('p', t.detail));
-      if (t.status === 'running' || t.status === 'waiting') {
-        const progress = node('progress');
-        progress.max = 100;
-        progress.value = t.progress || 10;
-        result.append(progress);
-      }
-      if (t.remaining)
-        result.append(node('small', 'Ещё ' + t.remaining + ' · каждые ' + t.period + ' мин'));
-      const change = async (decision, at = 0) => {
-        await api(`/api/routers/${uuid}/actions/${t.id}/decision`, 'POST', { decision, at });
-        if (decision === 'check') alert('HTTPS, SSH, ping и DNS отвечают');
-        await load();
-      };
-      if (t.status === 'waiting') {
-        const timer = node('strong', '', 'guard-clock');
-        timer.dataset.end = t.deadline;
-        result.append(timer);
-        if (mine)
-          buttons.append(
-            action('Проверить', () => change('check')),
-            action(
-              'Оставить',
-              () => confirm('Сохранить настройки после проверки связи?') && change('confirm'),
-              ''
-            ),
-            action('Откатить', () => confirm('Вернуть предыдущую конфигурацию?') && change('rollback'))
-          );
-      }
-      if (t.status === 'owner') result.append(node('code', 'router-support approve-reboot ' + t.id));
-      if (['owner', 'queued'].includes(t.status) && (mine || admin())) {
-        buttons.append(
-          action('Отменить', async () => {
-            await api(`/api/routers/${uuid}/actions/${t.id}/cancel`, 'POST');
-            await load();
-          })
-        );
-        if (t.status === 'queued' && mine && t.kind !== 'repair') {
-          const move = node('details');
-          move.append(node('summary', 'Перенести'));
-          const date = field(move, 'Новое время', '', 'datetime-local');
-          move.append(
-            action('Перенести', () => change('move', Math.floor(new Date(date.value).getTime() / 1000)))
-          );
-          buttons.append(move);
-        }
-      }
-      if (
-        mine &&
-        ['expired', 'failed', 'cancelled', 'rolledback'].includes(t.status) &&
-        !['key', 'repair'].includes(t.kind)
-      )
-        buttons.append(
-          action('Повторить', async () => {
-            if (
-              !confirm(
-                'Снова выполнить ' + taskNames[t.kind] + ' ' + t.value + ' на ' + (t.name || uuid) + '?'
-              )
-            )
-              return;
-            await api(`/api/routers/${uuid}/actions`, 'POST', {
-              kind: t.kind,
-              value: t.value,
-              confirm: true,
-            });
-            await load();
-          })
-        );
-      return [heading, readableTime(t.due), t.actor, result, buttons];
-    })
+  const compact = box.classList.contains('support-list');
+  const opened = new Set(
+    [...box.querySelectorAll('details[data-task][open]')].map((el) => el.dataset.task)
   );
+  const tableRows = [];
+  for (const t of rows) {
+    const buttons = node('div', '', 'task-buttons');
+    const uuid = t.uuid;
+    const mine = t.actor === profile.name;
+    const result = node('div');
+    const taskLabel = '#' + t.id + ' · ' + (taskNames[t.kind] || t.kind);
+    const changeText = (t.previous ? t.previous + ' → ' : '') + (t.value || '');
+    const device =
+      t.name &&
+      action(t.name, () => {
+        const router = state.routers.find((x) => x.uuid === uuid);
+        if (!router) throw Error('Устройство недоступно');
+        return actionsPage(router);
+      });
+    result.append(node('strong', taskStates[t.status] || t.status));
+    if (!compact) result.append(node('p', t.detail));
+    if (t.status === 'running' || t.status === 'waiting') {
+      const progress = node('progress');
+      progress.max = 100;
+      progress.value = t.progress || 10;
+      result.append(progress);
+    }
+    if (t.remaining)
+      result.append(node('small', 'Ещё ' + t.remaining + ' · каждые ' + t.period + ' мин'));
+    const change = async (decision, at = 0) => {
+      await api(`/api/routers/${uuid}/actions/${t.id}/decision`, 'POST', { decision, at });
+      if (decision === 'check') alert('HTTPS, SSH, ping и DNS отвечают');
+      await load();
+    };
+    if (t.status === 'waiting') {
+      const timer = node('strong', '', 'guard-clock');
+      timer.dataset.end = t.deadline;
+      result.append(timer);
+      if (mine)
+        buttons.append(
+          action('Проверить', () => change('check')),
+          action(
+            'Оставить',
+            () => confirm('Сохранить настройки после проверки связи?') && change('confirm'),
+            ''
+          ),
+          action('Откатить', () => confirm('Вернуть предыдущую конфигурацию?') && change('rollback'))
+        );
+    }
+    if (t.status === 'owner') result.append(node('code', 'router-support approve-reboot ' + t.id));
+    if (['owner', 'queued'].includes(t.status) && (mine || admin())) {
+      buttons.append(
+        action('Отменить', async () => {
+          await api(`/api/routers/${uuid}/actions/${t.id}/cancel`, 'POST');
+          await load();
+        })
+      );
+      if (t.status === 'queued' && mine && t.kind !== 'repair') {
+        const move = node('details');
+        move.append(node('summary', 'Перенести'));
+        const date = field(move, 'Новое время', '', 'datetime-local');
+        move.append(
+          action('Перенести', () => change('move', Math.floor(new Date(date.value).getTime() / 1000)))
+        );
+        buttons.append(move);
+      }
+    }
+    if (
+      mine &&
+      ['expired', 'failed', 'cancelled', 'rolledback'].includes(t.status) &&
+      !['key', 'repair'].includes(t.kind)
+    )
+      buttons.append(
+        action('Повторить', async () => {
+          if (
+            !confirm(
+              'Снова выполнить ' + taskNames[t.kind] + ' ' + t.value + ' на ' + (t.name || uuid) + '?'
+            )
+          )
+            return;
+          await api(`/api/routers/${uuid}/actions`, 'POST', {
+            kind: t.kind,
+            value: t.value,
+            confirm: true,
+          });
+          await load();
+        })
+      );
+    if (compact) {
+      const row = node('article', '', 'support-task');
+      const info = node('details');
+      info.dataset.task = t.id;
+      info.open = opened.has(String(t.id));
+      const title = node('summary');
+      title.append(
+        node('strong', taskLabel + ' · ' + (t.name || uuid)),
+        node('small', readableTime(t.due) + ' · ' + t.actor)
+      );
+      info.append(title);
+      if (changeText) info.append(node('p', changeText));
+      if (t.detail) info.append(node('p', t.detail));
+      if (device) info.append(device);
+      result.className = 'task-outcome';
+      result.dataset.status = t.status;
+      row.append(info, result, buttons);
+      next.append(row);
+    } else {
+      const heading = node('div');
+      heading.append(node('strong', taskLabel), node('p', changeText));
+      if (device) heading.append(device);
+      tableRows.push([heading, readableTime(t.due), t.actor, result, buttons]);
+    }
+  }
+  if (!compact) grid(next, ['Задача', 'Запуск', 'Автор', 'Результат', 'Управление'], tableRows);
   replaceListing(box, next);
   updateClocks();
 }
 function updateClocks() {
   for (const el of document.querySelectorAll('.guard-clock')) {
-    const seconds = Number(el.dataset.end) - sec();
+    const seconds = Math.ceil(Number(el.dataset.end) - sec());
     el.textContent = seconds > 0 ? 'Откат через ' + seconds + ' с' : 'Ждём отчёт агента';
   }
 }
@@ -778,7 +830,12 @@ function liveTasks(root, load) {
       clearInterval(timer);
       return;
     }
-    if (busy || document.hidden || root.querySelector('details[open] input[type=datetime-local]'))
+    if (
+      busy ||
+      root.hidden ||
+      document.hidden ||
+      root.querySelector('details[open] input[type=datetime-local]')
+    )
       return;
     busy = true;
     try {
@@ -790,16 +847,25 @@ function liveTasks(root, load) {
     }
   }, 5000);
 }
-async function tasksPage() {
-  const root = page('Диспетчер задач', 'Задачи'),
-    bar = block(root),
-    list = block(root),
-    nav = block(root);
-  bar.classList.add('op-fields');
-  const q = field(bar, 'Клиент или роутер', '', 'search');
-  const actor = field(bar, 'Инженер', '', 'search');
+async function renderTasks(root) {
+  root.replaceChildren();
+  const panel = block(root);
+  const bar = node('div', '', 'support-tools');
+  const list = node('div', '', 'support-list task-list');
+  const footer = node('div', '', 'session-pager');
+  const count = node('span', '', 'session-info');
+  const nav = node('div', '', 'session-nav');
+  footer.append(count, nav);
+  const q = node('input'),
+    actor = node('input');
+  q.type = actor.type = 'search';
+  q.placeholder = canCustomers() ? 'Клиент или роутер' : 'Роутер';
+  actor.placeholder = 'Инженер';
+  q.setAttribute('aria-label', 'Поиск задач');
+  actor.setAttribute('aria-label', 'Инженер');
   const status = choice([['', 'Все состояния'], ...Object.entries(taskStates)]);
-  const selector = choice(state.routers.map((r) => [r.uuid, r.name]));
+  status.setAttribute('aria-label', 'Состояние задачи');
+  bar.append(q, actor, status);
   let n = 1,
     request = 0;
   const seen = new Map();
@@ -818,32 +884,60 @@ async function tasksPage() {
         notice.textContent = '#' + t.id + ' · ' + t.name + ' · ' + taskStates[t.status];
       seen.set(t.id, t.status);
     }
+    const pages = Math.max(1, Math.ceil(data.total / 25));
+    if (n > pages) {
+      n = pages;
+      return load();
+    }
     taskTable(list, data.items, load);
-    nav.replaceChildren(node('span', 'Всего · ' + data.total));
-    pageLinks(nav, n, Math.max(1, Math.ceil(data.total / 25)), (v) => {
+    count.textContent = 'Задач · ' + data.total;
+    pageLinks(nav, n, pages, (v) => {
       n = v;
-      load();
+      list.scrollTop = 0;
+      return load();
     });
   }
-  const notice = node('strong');
+  const notice = node('small', '', 'task-notice');
+  notice.setAttribute('role', 'status');
   bar.append(
-    status,
-    action('Найти', () => {
-      n = 1;
-      return load();
-    }),
-    selector,
     action(
       'Создать задачу',
       () => {
-        const r = state.routers.find((x) => x.uuid === selector.value);
-        if (r) return actionsPage(r);
+        if (!state.routers.length) throw Error('Нет доступных роутеров');
+        const { dialog, body } = customerDialog('Новая задача', 'К действиям', async () => {
+          const r = state.routers.find((x) => x.uuid === selector.value);
+          if (!r) throw Error('Выберите роутер');
+          await actionsPage(r);
+          return true;
+        });
+        const search = field(body, 'Поиск роутера', '', 'search');
+        const selector = namedChoice(body, 'Роутер', []);
+        search.oninput = () => {
+          const matches = state.routers.filter((r) =>
+            matchesRouter(r, search.value.trim().toLowerCase())
+          );
+          selector.replaceChildren(
+            ...matches.map((r) => new Option([r.name, r.public_ip].filter(Boolean).join(' · '), r.uuid))
+          );
+        };
+        search.oninput();
+        dialog.showModal();
       },
       ''
-    ),
-    notice
+    )
   );
-  refreshPage = load;
+  panel.append(bar, notice, list, footer);
+  let timer;
+  function reset() {
+    n = 1;
+    request++;
+    clearTimeout(timer);
+    timer = setTimeout(() => load().catch((e) => (notice.textContent = e.message)), 250);
+  }
+  q.oninput = actor.oninput = status.onchange = reset;
+  root.refresh = () => {
+    if (!list.querySelector('details[open] input[type=datetime-local]')) return load();
+  };
   await load();
   liveTasks(root, load);
 }

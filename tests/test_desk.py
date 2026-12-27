@@ -106,12 +106,18 @@ def test_cases_pagination_and_device_history(site):
         resp = client.post(path, headers=ADMIN, json=data)
         assert resp.is_success, resp.text
     assert len(client.get(path + "?page=2", headers=ADMIN).json()["items"]) == 1
+    assert client.get("/api/cases?state=open", headers=ADMIN).json()["total"] == 11
     assert client.put(
         path + "/" + str(resp.json()["id"]),
         headers=ADMIN,
         json={**data, "result": "Готово", "state": "resolved"},
     ).is_success
     assert client.get("/api/cases?state=resolved&q=дом", headers=ADMIN).json()["total"] == 1
+    assert client.get("/api/cases?state=open", headers=ADMIN).json()["total"] == 10
+    assert client.get("/api/cases?mine=true", headers=ADMIN).json()["total"] == 0
+    me = client.get("/api/accounts/me", headers=ADMIN).json()["name"]
+    assert client.post(path, headers=ADMIN, json={**data, "assignee": me}).is_success
+    assert client.get("/api/cases?mine=true&state=open", headers=ADMIN).json()["total"] == 1
     now = datetime.now(UTC)
     with state.database.connect() as db:
         for i, status in [(60, "online"), (30, "degraded")]:

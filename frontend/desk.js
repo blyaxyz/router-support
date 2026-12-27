@@ -236,8 +236,7 @@ function decorateCard(card, r) {
   renderCardFacts(card, r);
 }
 function renderDesk() {
-  railCount('tickets', desk.open_count, 'Открытых заявок');
-  railCount('sessions', state.sessions.size, 'Активных сессий');
+  supportCounts();
   if (termDialog.open) terminalMetrics();
   const inbox = byId('inbox');
   inbox.textContent = 'Уведомления · ' + (desk.alerts || []).filter((a) => !a.ended).length;
@@ -297,33 +296,6 @@ function copyText(value) {
     await navigator.clipboard.writeText(value);
   });
 }
-function clientDevices(c) {
-  const { dialog, body } = customerDialog(c.name, 'Обращения', async () => {
-    await clientCases(c, assigned);
-    return true;
-  });
-  const assigned = state.routers.filter((r) => r.client_id === c.id);
-  for (const v of [
-    c.contact,
-    c.address,
-    c.provider,
-    c.until_date && 'Обслуживание до ' + c.until_date,
-    c.notes,
-  ])
-    if (v) {
-      const line = node('div', v, 'desk-row');
-      line.append(copyText(v));
-      body.append(line);
-    }
-  for (const r of assigned)
-    body.append(
-      action(r.name + ' · ' + labels[r.status], () => {
-        dialog.close();
-        devicePage(r.uuid);
-      })
-    );
-  dialog.showModal();
-}
 function deviceDesk(rail, r) {
   const box = block(rail, 'Доступность SSH');
   const stats = node('div', '', 'uptime-list');
@@ -331,7 +303,7 @@ function deviceDesk(rail, r) {
   const c = customerFor(r);
   if (c) {
     const customer = block(rail, 'Клиент');
-    customer.append(action(c.name, () => clientDevices(c), 'quiet-action'));
+    customer.append(action(c.name, () => customerPage(c), 'quiet-action'));
     if (c.contact)
       customer.append(
         action(c.contact, () => navigator.clipboard.writeText(c.contact), 'quiet-action')
@@ -520,35 +492,48 @@ function namedChoice(box, title, options, value) {
   box.append(label);
   return select;
 }
-function caseRow(t, refresh) {
+function caseRow(t, refresh, opened = false) {
   const article = node('article', '', 'ticket');
+  const fold = node('details');
+  fold.dataset.ticket = t.id;
+  fold.open = opened;
+  const summary = node('summary');
+  const title = node('span', '', 'ticket-topic');
+  title.append(
+    node('strong', [t.client, t.router_name].filter(Boolean).join(' · ') || t.actor),
+    node('span', t.note, 'ticket-preview')
+  );
+  const stateLabel = node('span', Object.fromEntries(caseStates)[t.state] || t.state, 'ticket-state');
+  stateLabel.dataset.state = t.state;
+  const priority = node(
+    'span',
+    Object.fromEntries(priorities)[t.priority] || t.priority,
+    'ticket-priority'
+  );
+  priority.dataset.priority = t.priority;
+  const meta = node('span', '', 'ticket-meta');
+  meta.append(
+    node('span', t.assignee || 'Не назначена'),
+    node(
+      'time',
+      new Date(t.stamp * 1000).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' })
+    )
+  );
+  summary.append(node('span', '#' + t.id, 'ticket-number'), title, priority, stateLabel, meta);
+  const info = node('div', '', 'ticket-info');
   const durationText = t.started_at
     ? ' · ' + duration(t.started_at, Math.min(Date.now(), Date.parse(t.ended_at || t.expires_at)))
     : '';
-  article.append(
-    node(
-      'strong',
-      '#' +
-        t.id +
-        ' · ' +
-        [
-          t.client,
-          t.router_name,
-          Object.fromEntries(caseStates)[t.state],
-          Object.fromEntries(priorities)[t.priority],
-        ]
-          .filter(Boolean)
-          .join(' · ')
-    ),
+  info.append(
     node(
       'small',
       readableTime(t.stamp) + ' · ' + t.actor + ' → ' + (t.assignee || 'Не назначена') + durationText
     ),
     node('p', t.note)
   );
-  if (t.result) article.append(node('p', 'Результат · ' + t.result));
+  if (t.result) info.append(node('p', 'Результат · ' + t.result));
   if (t.session_id)
-    article.append(
+    info.append(
       node(
         'small',
         [
@@ -560,14 +545,24 @@ function caseRow(t, refresh) {
           .join(' · ')
       )
     );
-  article.append(action('Изменить заявку', () => ticketForm(t, refresh)));
+  info.append(action('Изменить заявку', () => ticketForm(t, refresh)));
   if (t.router_uuid)
-    article.append(
+    info.append(
       action('Перейти к роутеру', () => {
         article.closest('dialog')?.close();
         devicePage(t.router_uuid);
       })
     );
+  const c = customerMap.get(t.client_id);
+  if (c && t.client)
+    info.append(
+      action('Карточка клиента', () => {
+        article.closest('dialog')?.close();
+        return customerPage(c);
+      })
+    );
+  fold.append(summary, info);
+  article.append(fold);
   return article;
 }
 async function ticketForm(t, refresh, closeSession) {
@@ -652,22 +647,68 @@ async function finishOrStart(r, button) {
   );
 }
 async function clientCases(client, assigned) {
-  const url = '/api/clients/' + client.id + '/cases';
-  const { dialog, body } = customerDialog('Обращения · ' + client.name, 'Записать', async () => {
-    const r = assigned.find((r) => r.uuid === device.value);
-    await api(url, 'POST', {
-      note: note.value,
-      router_uuid: r?.uuid,
-      router_name: r?.name || '',
-      state: stage.value,
-      priority: priority.value,
-      assignee: profile.name,
-      session_id: r && ownSession(r) ? state.sessions.get(r.uuid).id : null,
-    });
-    note.value = '';
-    await load(1);
-    return false;
-  });
+  const creating = !client;
+  const url = () => '/api/clients/' + client.id + '/cases';
+  const { dialog, body } = customerDialog(
+    creating ? 'Новая заявка' : 'Обращения · ' + client.name,
+    'Записать',
+    async () => {
+      if (!client) throw Error('Выберите клиента');
+      const r = assigned.find((r) => r.uuid === device.value);
+      await api(url(), 'POST', {
+        note: note.value,
+        router_uuid: r?.uuid,
+        router_name: r?.name || '',
+        state: stage.value,
+        priority: priority.value,
+        assignee: profile.name,
+        session_id: r && ownSession(r) ? state.sessions.get(r.uuid).id : null,
+      });
+      note.value = '';
+      await loadRouters();
+      if (creating) return true;
+      await load(1);
+      return false;
+    }
+  );
+  if (creating) {
+    assigned = [];
+    const clientSearch = customerMap.size > 10 ? field(body, 'Найти клиента', '', 'search') : null;
+    if (clientSearch) clientSearch.placeholder = 'Имя, телефон или адрес';
+    const pick = namedChoice(body, 'Клиент', [
+      ['', 'Выберите клиента'],
+      ...[...customerMap.values()].map((c) => [c.id, [c.name, c.contact].filter(Boolean).join(' · ')]),
+    ]);
+    pick.setAttribute('aria-label', 'Клиент');
+    pick.required = true;
+    if (clientSearch) {
+      clientSearch.oninput = () => {
+        const query = clientSearch.value.trim().toLowerCase();
+        const matches = [...customerMap.values()].filter((c) => matchesClient(c, query));
+        pick.replaceChildren(
+          new Option(matches.length ? 'Выберите клиента' : 'Нет совпадений', ''),
+          ...matches.map((c) => new Option([c.name, c.contact].filter(Boolean).join(' · '), c.id))
+        );
+        if (matches.length === 1) pick.value = String(matches[0].id);
+        pick.onchange();
+      };
+      clientSearch.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          pick.focus();
+        }
+      };
+    }
+    pick.onchange = () => {
+      client = customerMap.get(Number(pick.value));
+      assigned = client ? state.routers.filter((r) => r.client_id === client.id) : [];
+      device.replaceChildren(
+        new Option('Все устройства', ''),
+        ...assigned.map((r) => new Option(r.name, r.uuid))
+      );
+      device.value = assigned.length === 1 ? assigned[0].uuid : '';
+    };
+  }
   const fields = node('div', '', 'customer-fields');
   body.append(fields);
   const device = namedChoice(
@@ -687,65 +728,116 @@ async function clientCases(client, assigned) {
   let rev = 0;
   async function load(n) {
     const id = ++rev;
-    const res = await api(url + '?page=' + n);
+    const res = await api(url() + '?page=' + n);
     if (rev !== id) return;
     const items = Array.isArray(res) ? res : res.items;
-    list.replaceChildren(...items.map((t) => caseRow(t, () => load(n))));
+    list.replaceChildren(
+      ...items.map((t) =>
+        caseRow(t, async () => {
+          await loadRouters();
+          await load(n);
+        })
+      )
+    );
     if (!items.length) list.append(node('p', 'Обращений пока нет'));
     pageLinks(pager, n, res.pages || 1, load);
     list.scrollTop = 0;
   }
   dialog.showModal();
-  await load(1);
+  if (!creating) await load(1);
 }
-async function ticketsPage() {
-  const root = page('Заявки', 'Заявки'),
-    box = block(root);
-  const tools = node('div', '', 'desk-row'),
-    search = node('input');
-  search.placeholder = '№, клиент, устройство, инженер, текст';
-  const stage = choice([['', 'Все статусы'], ...caseStates]);
+async function renderTickets(root) {
+  root.replaceChildren();
+  const box = block(root);
+  const tools = node('div', '', 'support-tools');
+  const search = node('input');
+  search.type = 'search';
+  search.maxLength = 160;
+  search.placeholder = '№, клиент, роутер, инженер или текст';
+  search.setAttribute('aria-label', 'Поиск заявок');
+  const stage = choice([['open', 'Открытые'], ['', 'Все статусы'], ...caseStates]);
+  stage.setAttribute('aria-label', 'Статус заявки');
+  const mine = action('Мои', () => {
+    mine.setAttribute('aria-pressed', String(mine.getAttribute('aria-pressed') !== 'true'));
+    return load(1);
+  });
+  mine.setAttribute('aria-pressed', 'false');
   tools.append(
     search,
     stage,
-    action('Новая заявка', () => {
-      const c = [...customerMap.values()];
-      if (!c.length) return clientsPage();
-      const { dialog, body } = customerDialog('Выберите клиента', 'Далее', async () => {
-        const client = customerMap.get(Number(id.value));
-        clientCases(
-          client,
-          state.routers.filter((r) => r.client_id === client.id)
-        ).then(() => {});
-        return true;
-      });
-      const id = namedChoice(
-        body,
-        'Клиент',
-        c.map((v) => [v.id, v.name])
-      );
-      dialog.addEventListener('close', () =>
-        document.querySelector('.customer-dialog[open]')?.addEventListener('close', () => load(1))
-      );
-      dialog.showModal();
-    })
+    mine,
+    action(
+      'Новая заявка',
+      () => {
+        if (!customerMap.size)
+          return clientEditor({}, (c) =>
+            clientCases(
+              c,
+              state.routers.filter((r) => r.client_id === c.id)
+            )
+          );
+        return clientCases();
+      },
+      ''
+    )
   );
-  const list = node('div'),
-    pager = node('div', '', 'session-nav');
+  const list = node('div', '', 'support-list ticket-list');
+  const pager = node('div', '', 'session-pager');
+  const count = node('span', '', 'session-info');
+  const nav = node('div', '', 'session-nav');
+  pager.append(count, nav);
   box.append(tools, list, pager);
-  let rev = 0;
-  async function load(n) {
-    const k = ++rev;
-    const data = await api(
-      '/api/cases?' + new URLSearchParams({ page: n, q: search.value, state: stage.value })
-    );
-    if (k !== rev) return;
-    list.replaceChildren(...data.items.map((t) => caseRow(t, () => load(n))));
-    if (!data.total) list.append(node('p', 'Нет подходящих заявок'));
-    pageLinks(pager, data.page, data.pages, load);
+  let current = 1,
+    revision = 0,
+    timer;
+  async function load(n = current) {
+    clearTimeout(timer);
+    if (!root.isConnected) return;
+    const seq = ++revision;
+    const params = new URLSearchParams({
+      page: n,
+      q: search.value.trim(),
+      state: stage.value,
+      mine: mine.getAttribute('aria-pressed'),
+    });
+    try {
+      const data = await api('/api/cases?' + params);
+      if (seq !== revision || !root.isConnected) return;
+      const expanded = new Set(
+        [...list.querySelectorAll('details[open]')].map((d) => d.dataset.ticket)
+      );
+      const offset = current === data.page ? list.scrollTop : 0;
+      current = data.page;
+      list.replaceChildren(
+        ...data.items.map((t) => caseRow(t, loadRouters, expanded.has(String(t.id))))
+      );
+      if (!data.total)
+        list.append(
+          node(
+            'p',
+            search.value || params.get('mine') === 'true' || stage.value !== 'open'
+              ? 'Нет заявок по этим условиям'
+              : 'Открытых заявок нет'
+          )
+        );
+      list.scrollTop = offset;
+      count.textContent = 'Заявок · ' + data.total;
+      pageLinks(nav, current, data.pages, load);
+    } catch (error) {
+      if (seq === revision) {
+        count.textContent = error.message;
+        nav.replaceChildren(action('Повторить', () => load(n)));
+      }
+    }
   }
-  search.oninput = stage.onchange = () => load(1).catch((e) => (list.textContent = e.message));
-  await load(1);
+  search.oninput = () => {
+    revision++;
+    clearTimeout(timer);
+    timer = setTimeout(() => load(1), 250);
+  };
+  stage.onchange = () => load(1);
+  root.refresh = () => load();
+  await load();
 }
 function alertsPage() {
   const root = page('Уведомления', 'Уведомления'),
