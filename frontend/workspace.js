@@ -73,7 +73,12 @@ async function api(url, method = 'GET', data) {
     );
   return result;
 }
+function clearDeviceURL() {
+  if (location.hash.startsWith('#router/'))
+    history.replaceState(null, '', location.pathname + location.search);
+}
 function page(title, key) {
+  clearDeviceURL();
   viewRevision++;
   refreshPage = null;
   workspace.hidden = false;
@@ -87,6 +92,7 @@ function page(title, key) {
   return area;
 }
 function overview(table = false) {
+  clearDeviceURL();
   viewRevision++;
   refreshPage = null;
   workspace.replaceChildren();
@@ -143,6 +149,9 @@ const metrics = {
   tx: ['WAN ↑', 'Б/с'],
   ping: ['Задержка', 'мс'],
   loss: ['Потери', '%'],
+  jitter: ['Jitter', 'мс'],
+  dns_ms: ['Время DNS', 'мс'],
+  second: ['9.9.9.9', ''],
   wifi: ['Клиенты Wi-Fi', ''],
   v2raya: ['V2RayA', ''],
   nfqws2: ['NFQWS2', ''],
@@ -261,11 +270,14 @@ function drawGraph(panel, data, key, hours) {
   };
   panel.append(readout, canvas, node('small', readableTime(start) + '  —  сейчас'));
 }
-async function devicePage(uuid) {
+async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
+  if (!['charts', 'diagnostics', 'overview', ...(admin() ? ['settings'] : [])].includes(tab))
+    tab = 'overview';
   let r = state.routers.find((row) => row.uuid === uuid);
   if (!r) return overview();
   rememberDevice(uuid);
   const root = page(r.name, 'Устройства');
+  deviceNavigation(root, r, tab);
   const details = block(root, r.model + ' · ' + labels[r.status]);
   const metadata = node('p');
   const controls = node('div');
@@ -286,6 +298,9 @@ async function devicePage(uuid) {
     controls
   );
 
+  const health = node('div', '', 'device-score');
+  health.hidden = tab !== 'overview';
+  details.append(health);
   let controlState;
   function syncControls() {
     workspace.querySelector('h1').textContent = r.name;
@@ -293,6 +308,7 @@ async function devicePage(uuid) {
     metadata.textContent = [r.uuid, r.firmware, r.public_ip, r.mac_address, r.ip_isp]
       .filter(Boolean)
       .join(' · ');
+    healthBox(health, r);
     const session = state.sessions.get(uuid);
     const online = r.status === 'online';
     const signature = [r.status, session?.id, hasMine(), consentText(r)].join('/');
@@ -338,6 +354,9 @@ async function devicePage(uuid) {
     controls.append(
       action('LAN и Wi-Fi', () => networkPage(r)),
       action('SSH', () => openTerminal(r)),
+      ...(session.web_url
+        ? [action('Web', () => window.open(session.web_url, '_blank', 'noopener'))]
+        : []),
       action('Файлы', () => openTransfer(r))
     );
     diagnosticActions.append(
@@ -357,6 +376,7 @@ async function devicePage(uuid) {
     root,
     r.sample_at ? 'Метрики · ' + readableTime(r.sample_at) : 'Ожидаем данные от агента'
   );
+  panel.hidden = !['overview', 'charts'].includes(tab);
   const stats = node('div', '', 'stats');
   for (const [key, [title]] of Object.entries(metrics)) {
     const item = node('div');
@@ -371,6 +391,7 @@ async function devicePage(uuid) {
     [168, 'Неделя'],
     [720, '30 дней'],
   ]);
+  fieldKey.value = initialMetric;
   const chart = node('div', '', 'chart');
   panel.append(fieldKey, period, chart);
   let sampleRequest = 0;
@@ -401,6 +422,7 @@ async function devicePage(uuid) {
     plot();
   };
   const diag = block(root, 'Диагностика');
+  diag.hidden = !['overview', 'diagnostics'].includes(tab);
   diag.append(diagnosticActions);
   const history = await api(`/api/routers/${uuid}/diagnostics`);
   diagnosticSummary(diag, history);
@@ -422,6 +444,7 @@ async function devicePage(uuid) {
   if (operator()) details.append(action('Резервные копии', () => backupPage(uuid)));
   if (admin()) {
     const controls = block(root, 'Политика устройства');
+    controls.hidden = tab !== 'settings';
     const lite = check(controls, 'Облегчённый мониторинг', r.lite);
     const consent = check(controls, 'Запрашивать согласие владельца', r.consent);
     controls.append(
@@ -442,7 +465,10 @@ async function devicePage(uuid) {
 }
 
 async function backupPage(uuid = state.routers[0]?.uuid) {
-  const panel = block(page('Резервные копии', 'Копии'), 'Конфигурации OpenWrt');
+  const root = page('Резервные копии', 'Копии');
+  const panel = block(root, 'Конфигурации OpenWrt');
+  const item = state.routers.find((x) => x.uuid === uuid);
+  if (item) deviceNavigation(root, item, 'backups');
   if (!uuid) {
     panel.append('Добавьте устройство');
     return;
@@ -1169,6 +1195,7 @@ async function startWorkspace() {
     if (operator() && !profile.scope) sections.push(['Клиенты', clientsPage]);
     if (canCustomers()) sections.push(['Заявки', ticketsPage]);
     sections.push(['Сессии', sessionsPage]);
+    if (operator()) sections.push(['Задачи', tasksPage]);
     if (operator()) sections.push(['Копии', () => backupPage()]);
     sections.push(['Обновления', updatePage]);
     if (admin())
@@ -1190,7 +1217,7 @@ async function startWorkspace() {
     byId('check-releases').hidden = !admin();
     initDesk();
     await loadRouters();
-    overview();
+    await restoreDevice();
     loadReleases();
   } catch (e) {
     elements.message.textContent = e.message;

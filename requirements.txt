@@ -8,3 +8,4 @@ websockets>=13,<18
 
 cryptography>=44,<52
 pyotp>=2.9,<3
+qrcode>=8,<9

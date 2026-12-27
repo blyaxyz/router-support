@@ -64,6 +64,26 @@ const { chromium } = require('playwright-core'),
       await page.route('https://panel.test/**', async (route) => {
         const u = new URL(route.request().url()),
           p = u.pathname;
+        if (p === '/api/tasks')
+          return route.fulfill({
+            json: {
+              total: 1,
+              items: [
+                {
+                  id: 12,
+                  uuid: r.uuid,
+                  name: r.name,
+                  actor: 'admin',
+                  due: now,
+                  kind: 'dns',
+                  value: 'auto',
+                  status: 'waiting',
+                  deadline: now + 120,
+                  detail: 'Ожидание',
+                },
+              ],
+            },
+          });
         if (p === '/healthz') return route.fulfill({ json: { ok: true } });
         if (p.startsWith('/api/clients/') && p.endsWith('/files')) return route.fulfill({ json: [] });
         if (p.endsWith('/network'))
@@ -499,6 +519,12 @@ const { chromium } = require('playwright-core'),
       await page.getByText('87%', { exact: true }).waitFor();
       await click('← К устройству');
       await click('Быстрые действия');
+      active = false;
+      await page.evaluate(async () => await loadRouters());
+      await page.getByText('Восстановить SSH', { exact: true }).waitFor();
+      assert.equal(await page.getByText('Перезагрузить роутер', { exact: true }).count(), 0);
+      active = true;
+      await page.evaluate(async () => await loadRouters());
       await click('Выбрать канал Wi-Fi');
       await page.getByText('Сменить канал', { exact: true }).waitFor();
       await click('← К устройству');
@@ -507,6 +533,9 @@ const { chromium } = require('playwright-core'),
       await click('Клиенты');
       await page.locator('.customer-row').first().getByText('Карточка', { exact: true }).click();
       await page.getByText('Документы и фотографии', { exact: true }).waitFor();
+      await page.locator('#nav').getByText('Задачи', { exact: true }).click();
+      await page.locator('.guard-clock').waitFor();
+      await page.getByText('Откатить', { exact: true }).waitFor();
       await click('Сервер');
       await page.getByText('98 / 100', { exact: true }).waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

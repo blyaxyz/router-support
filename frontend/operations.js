@@ -6,14 +6,22 @@ const taskNames = {
 };
 const taskStates = {
   queued: 'В очереди',
+  owner: 'Нужно разрешение',
   running: 'Выполняется',
   failed: 'Ошибка',
   expired: 'Просрочено',
   sent: 'Отправлено',
   cancelled: 'Отменено',
 };
-function toolPage(r, title) {
+function toolPage(r, title, tab) {
   const root = page(title + ' · ' + r.name, 'Устройства');
+  deviceNavigation(
+    root,
+    r,
+    tab ||
+      { 'Быстрые действия': 'actions', Хронология: 'history', Интернет: 'internet' }[title] ||
+      'history'
+  );
   const bar = block(root);
   bar.append(action('← К устройству', () => devicePage(r.uuid)));
   return root;
@@ -78,11 +86,16 @@ async function actionsPage(r) {
     summary,
     action('Проверить SSH', async () => {
       const x = await api(`/api/routers/${uuid}/ssh-check`, 'POST');
-      result.textContent = !x.port
-        ? 'Порт закрыт'
-        : x.ssh
-          ? 'SSH отвечает на открытом порту · вход не проверялся'
-          : 'Порт открыт, SSH не ответил';
+      result.textContent =
+        x.login === true
+          ? 'Вход в SSH проверен'
+          : x.login === false
+            ? 'SSH отвечает, вход не удался'
+            : !x.port
+              ? 'Порт закрыт'
+              : x.ssh
+                ? 'SSH отвечает на открытом порту · вход не проверялся'
+                : 'Порт открыт, SSH не ответил';
     }),
     result
   );
@@ -102,40 +115,61 @@ async function actionsPage(r) {
   list.append(action('Обновить список', load), body);
   async function load() {
     const rows = await api(`/api/routers/${uuid}/actions`);
-    body.replaceChildren();
-    if (!rows.length) body.append(node('p', 'Задач пока нет'));
-    else
-      grid(
-        body,
-        ['Запуск', 'Действие', 'Автор', 'Состояние', ''],
-        rows.map((t) => [
-          readableTime(t.due),
-          taskNames[t.kind] + ' ' + t.value,
-          t.actor,
-          taskStates[t.status] + ' ' + t.detail,
-          t.status === 'queued' && (admin() || t.actor === profile.name)
-            ? action('Отменить', async () => {
-                await api(`/api/routers/${uuid}/actions/${t.id}/cancel`, 'POST');
-                await load();
-              })
-            : '',
-        ])
-      );
+    if (!Array.isArray(rows) || !root.isConnected) return;
+    taskTable(
+      body,
+      rows.map((t) => ({ ...t, uuid })),
+      load
+    );
   }
-  refreshPage = load;
-  if (session && !session.external) {
+  const signature = () =>
+    [
+      state.sessions.get(uuid)?.id,
+      state.sessions.get(uuid)?.external,
+      state.routers.find((x) => x.uuid === uuid)?.status,
+    ].join('/');
+  const current = signature();
+  refreshPage = async () => {
+    const item = state.routers.find((x) => x.uuid === uuid);
+    if (!item) return overview();
+    if (current !== signature()) return actionsPage(item);
+    if (body.querySelector('input:focus')) return;
+    summary.textContent =
+      'HTTPS · ' + new Date(item.last_seen).toLocaleString('ru') + ' · порт ' + item.ssh_port;
+    return load();
+  };
+  liveTasks(root, load);
+  if (session && !session.external && r.status === 'online') {
     form.append(
       node(
         'p',
-        'Перед изменением настроек создаётся копия. Связь может прерваться. Задачи выполняются только в этой сессии, пока действует доступ.'
+        'Перед изменением настроек создаётся копия. Связь может прерваться. По умолчанию закрытие сессии отменяет ожидающие задачи.'
       )
     );
     const fields = node('div', '', 'op-fields');
     const delay = field(fields, 'Через сколько минут (0 — сейчас)', '0', 'number');
     delay.min = 0;
     delay.max = 1440;
-    form.append(fields);
-    async function enqueue(kind, value = '') {
+    form.append(
+      fields,
+      node(
+        'p',
+        'Изменения настроек откатятся через 3 минуты без подтверждения. Для проверки нужен новый ответ HTTPS, SSH, ping и DNS.'
+      )
+    );
+    const at = field(fields, 'Или дата и время (местные)', '', 'datetime-local');
+    const period = field(fields, 'Повтор проверок через, мин', '5', 'number');
+    const remaining = field(fields, 'Дополнительных проверок', '0', 'number');
+    period.min = 1;
+    remaining.min = 0;
+    remaining.max = 60;
+    const owner = check(
+      form,
+      'Перезагрузка после закрытия сессии · с разрешением владельца на роутере, через 1–58 мин',
+      false
+    );
+    advancedActions(form, uuid, enqueue);
+    async function enqueue(kind, value = '', password = '') {
       if (!delay.reportValidity() || delay.value === '') return;
       if (
         !confirm(
@@ -145,22 +179,36 @@ async function actionsPage(r) {
             ' ' +
             value +
             ' · ' +
-            (Number(delay.value) ? 'через ' + delay.value + ' мин' : 'сейчас') +
+            (at.value || (Number(delay.value) ? 'через ' + delay.value + ' мин' : 'сейчас')) +
+            (checks.includes(kind) && Number(remaining.value) ? ' · повторов ' + remaining.value : '') +
             '? Подключение может прерваться.'
         )
       )
         return;
-      await api(`/api/routers/${uuid}/actions`, 'POST', {
+      const queued = await api(`/api/routers/${uuid}/actions`, 'POST', {
+        after_session: kind === 'reboot' && owner.checked,
         kind,
         value,
+        password,
+        at: at.value ? Math.floor(new Date(at.value).getTime() / 1000) : 0,
+        remaining: checks.includes(kind) ? Number(remaining.value) : 0,
+        period: checks.includes(kind) ? Number(period.value) : 0,
         delay: Number(delay.value),
         confirm: true,
       });
+      if (kind === 'reboot' && owner.checked)
+        alert(
+          'Владелец должен выполнить на роутере router-support approve-reboot ' +
+            queued.id +
+            '. Закройте сессию до запуска.'
+        );
       await load();
     }
     const dns = field(fields, 'DNS WAN · IPv4 через пробел или auto', 'auto');
+    dnsPresets(fields, dns);
     fields.append(action('Применить DNS', () => enqueue('dns', dns.value.trim())));
     const wifi = node('div', '', 'op-fields');
+    wifi.append(node('strong', 'Радиомодули, SSID и пароль'));
     form.append(
       wifi,
       action('Перезагрузить роутер', () => enqueue('reboot'))
@@ -170,6 +218,9 @@ async function actionsPage(r) {
         const data = await api(`/api/routers/${uuid}/network`, 'POST');
         wifi.replaceChildren(node('p', 'Текущий DNS WAN · ' + (data.dns || 'автоматически')));
         for (const [radio, info] of Object.entries(data.radios)) {
+          const width = choice(
+            (info.band === '5g' ? [20, 40, 80] : [20, 40]).map((v) => [v, v + ' МГц'])
+          );
           const options =
             info.band === '2g'
               ? Array.from({ length: 13 }, (_, i) => i + 1)
@@ -180,21 +231,40 @@ async function actionsPage(r) {
           wifi.append(
             node('span', radio + ' · ' + (info.band || '—') + ' · сейчас ' + (info.channel || 'авто')),
             select,
+            width,
+            action('Изменить ширину', () => enqueue('width', radio + ' ' + width.value)),
+            action(info.disabled === '1' ? 'Включить диапазон' : 'Выключить диапазон', () =>
+              enqueue('radio', radio + (info.disabled === '1' ? ' on' : ' off'))
+            ),
             action('Сменить канал', () => enqueue('channel', radio + ' ' + select.value))
           );
         }
+        accessPoints(wifi, data, enqueue);
         if (!Object.keys(data.radios).length) wifi.append(node('p', 'Радиомодули radioN не найдены'));
       })
     );
   } else form.append(action('Для изменений откройте свою сессию →', () => devicePage(uuid)));
   await load();
 }
-async function networkPage(r) {
+async function networkPage(r, tab = 'lan') {
+  if (!operator() || !ownSession(r)) {
+    const root = toolPage(r, 'Локальная сеть и Wi-Fi', tab);
+    block(root).append(
+      node('p', 'Для чтения данных нужна своя активная сессия.'),
+      action('К управлению сессией', () => devicePage(r.uuid))
+    );
+    return;
+  }
   const uuid = r.uuid,
-    root = toolPage(r, 'Локальная сеть и Wi-Fi'),
+    root = toolPage(r, 'Локальная сеть и Wi-Fi', tab),
     bar = block(root),
     radios = block(root),
     clients = block(root);
+  if (tab === 'wifi') root.insertBefore(radios, bar);
+  else root.insertBefore(clients, radios);
+  refreshPage = () => {
+    if (!ownSession(r)) return networkPage(r, tab);
+  };
   const search = field(bar, 'Поиск по IP, MAC или имени', '', 'search');
   const remember = check(bar, 'Запоминать MAC и даты наблюдений при обновлении', false);
   let data;
@@ -390,7 +460,10 @@ function customerUtilities(panel, clients) {
       }
       if (
         !confirm(
-          'Добавить ' + result.added + ' клиентов? Совпадений по имени пропущено · ' + result.skipped
+          'Добавить ' +
+            result.added +
+            ' клиентов? Совпадений по имени, контакту и адресу пропущено · ' +
+            result.skipped
         )
       )
         return;
@@ -492,4 +565,476 @@ async function customerPage(c) {
   const cases = await api(`/api/clients/${c.id}/cases?page=1`);
   for (const item of cases.items || []) history.append(caseRow(item, () => customerPage(c)));
   if (!cases.total) history.append(node('p', 'Обращений пока нет'));
+}
+
+Object.assign(taskNames, {
+  wan: 'Переподключить WAN',
+  renew: 'Обновить аренду WAN',
+  internet: 'Интернет и DNS',
+  ipv6: 'Проверить IPv6',
+  speed: 'Тест скорости до сервера',
+  ssh: 'Проверка SSH',
+  ssid: 'Имя сети',
+  key: 'Пароль Wi-Fi',
+  width: 'Ширина канала',
+  radio: 'Диапазон',
+  guest: 'Гостевая сеть',
+  dns_restart: 'Перезапуск DNS и DHCPv4',
+  dhcp_restart: 'Перезапуск odhcpd',
+  wifi_restart: 'Перезапуск Wi-Fi',
+  web_restart: 'Перезапуск Web',
+  agent_restart: 'Перезапуск агента',
+  ntp: 'Синхронизация времени',
+});
+Object.assign(taskStates, {
+  waiting: 'Ждёт подтверждения',
+  confirmed: 'Подтверждено',
+  done: 'Выполнено',
+  rolledback: 'Откат выполнен',
+  unknown: 'Требует проверки',
+});
+const checks = ['internet', 'ipv6', 'speed', 'ssh'];
+
+function taskTable(box, rows, load) {
+  box.replaceChildren();
+  if (!rows.length) {
+    box.append(node('p', 'Задач пока нет'));
+    return;
+  }
+  grid(
+    box,
+    ['Задача', 'Запуск', 'Автор', 'Результат', 'Управление'],
+    rows.map((t) => {
+      const buttons = node('div', '', 'task-buttons');
+      const uuid = t.uuid;
+      const mine = t.actor === profile.name;
+      const result = node('div');
+      const heading = node('div');
+      heading.append(
+        node('strong', '#' + t.id + ' · ' + (taskNames[t.kind] || t.kind)),
+        node('p', (t.previous ? t.previous + ' → ' : '') + t.value)
+      );
+      if (t.name)
+        heading.append(action(t.name, () => actionsPage(state.routers.find((x) => x.uuid === uuid))));
+      result.append(node('strong', taskStates[t.status] || t.status), node('p', t.detail));
+      if (t.status === 'running' || t.status === 'waiting') {
+        const progress = node('progress');
+        progress.max = 100;
+        progress.value = t.progress || 10;
+        result.append(progress);
+      }
+      if (t.remaining)
+        result.append(node('small', 'Ещё ' + t.remaining + ' · каждые ' + t.period + ' мин'));
+      const change = async (decision, at = 0) => {
+        await api(`/api/routers/${uuid}/actions/${t.id}/decision`, 'POST', { decision, at });
+        if (decision === 'check') alert('HTTPS, SSH, ping и DNS отвечают');
+        await load();
+      };
+      if (t.status === 'waiting') {
+        const timer = node('strong', '', 'guard-clock');
+        timer.dataset.end = t.deadline;
+        result.append(timer);
+        if (mine)
+          buttons.append(
+            action('Проверить', () => change('check')),
+            action(
+              'Оставить',
+              () => confirm('Сохранить настройки после проверки связи?') && change('confirm'),
+              ''
+            ),
+            action('Откатить', () => confirm('Вернуть предыдущую конфигурацию?') && change('rollback'))
+          );
+      }
+      if (t.status === 'owner') result.append(node('code', 'router-support approve-reboot ' + t.id));
+      if (['owner', 'queued'].includes(t.status) && (mine || admin())) {
+        buttons.append(
+          action('Отменить', async () => {
+            await api(`/api/routers/${uuid}/actions/${t.id}/cancel`, 'POST');
+            await load();
+          })
+        );
+        if (t.status === 'queued' && mine && t.kind !== 'repair') {
+          const move = node('details');
+          move.append(node('summary', 'Перенести'));
+          const date = field(move, 'Новое время', '', 'datetime-local');
+          move.append(
+            action('Перенести', () => change('move', Math.floor(new Date(date.value).getTime() / 1000)))
+          );
+          buttons.append(move);
+        }
+      }
+      if (
+        mine &&
+        ['expired', 'failed', 'cancelled', 'rolledback'].includes(t.status) &&
+        !['key', 'repair'].includes(t.kind)
+      )
+        buttons.append(
+          action('Повторить', async () => {
+            if (
+              !confirm(
+                'Снова выполнить ' + taskNames[t.kind] + ' ' + t.value + ' на ' + (t.name || uuid) + '?'
+              )
+            )
+              return;
+            await api(`/api/routers/${uuid}/actions`, 'POST', {
+              kind: t.kind,
+              value: t.value,
+              confirm: true,
+            });
+            await load();
+          })
+        );
+      return [heading, readableTime(t.due), t.actor, result, buttons];
+    })
+  );
+  updateClocks();
+}
+function updateClocks() {
+  for (const el of document.querySelectorAll('.guard-clock')) {
+    const seconds = Number(el.dataset.end) - sec();
+    el.textContent = seconds > 0 ? 'Откат через ' + seconds + ' с' : 'Ждём отчёт агента';
+  }
+}
+setInterval(updateClocks, 1000);
+function liveTasks(root, load) {
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (!root.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    if (busy || document.hidden || root.querySelector('details[open] input[type=datetime-local]'))
+      return;
+    busy = true;
+    try {
+      await load();
+    } catch (e) {
+      byId('sync').textContent = e.message;
+    } finally {
+      busy = false;
+    }
+  }, 5000);
+}
+async function tasksPage() {
+  const root = page('Диспетчер задач', 'Задачи'),
+    bar = block(root),
+    list = block(root),
+    nav = block(root);
+  bar.classList.add('op-fields');
+  const q = field(bar, 'Клиент или роутер', '', 'search');
+  const actor = field(bar, 'Инженер', '', 'search');
+  const status = choice([['', 'Все состояния'], ...Object.entries(taskStates)]);
+  const selector = choice(state.routers.map((r) => [r.uuid, r.name]));
+  let n = 1,
+    request = 0;
+  const seen = new Map();
+  async function load() {
+    const seq = ++request;
+    const params = new URLSearchParams({
+      q: q.value,
+      actor: actor.value,
+      status: status.value,
+      page: n,
+    });
+    const data = await api(`/api/tasks?${params}`);
+    if (seq !== request || !root.isConnected) return;
+    for (const t of data.items) {
+      if (seen.has(t.id) && seen.get(t.id) !== t.status)
+        notice.textContent = '#' + t.id + ' · ' + t.name + ' · ' + taskStates[t.status];
+      seen.set(t.id, t.status);
+    }
+    taskTable(list, data.items, load);
+    nav.replaceChildren(node('span', 'Всего · ' + data.total));
+    pageLinks(nav, n, Math.max(1, Math.ceil(data.total / 25)), (v) => {
+      n = v;
+      load();
+    });
+  }
+  const notice = node('strong');
+  bar.append(
+    status,
+    action('Найти', () => {
+      n = 1;
+      return load();
+    }),
+    selector,
+    action(
+      'Создать задачу',
+      () => {
+        const r = state.routers.find((x) => x.uuid === selector.value);
+        if (r) return actionsPage(r);
+      },
+      ''
+    ),
+    notice
+  );
+  refreshPage = load;
+  await load();
+  liveTasks(root, load);
+}
+function advancedActions(form, uuid, enqueue) {
+  const tools = node('details');
+  tools.append(
+    node('summary', 'Интернет, службы и диагностика'),
+    node(
+      'p',
+      'Тест скорости передаёт 4 МиБ от роутера до сервера по SSH. DNS и DHCPv4 обычно используют одну службу dnsmasq.'
+    )
+  );
+  for (const kind of [
+    ...checks,
+    'wan',
+    'renew',
+    'dns_restart',
+    'dhcp_restart',
+    'wifi_restart',
+    'web_restart',
+    'agent_restart',
+    'ntp',
+  ])
+    tools.append(action(taskNames[kind], () => enqueue(kind)));
+  form.append(tools);
+  const card = node('details');
+  card.append(node('summary', 'QR-код Wi-Fi для владельца'));
+  const ssid = field(card, 'SSID'),
+    pass = field(card, 'Пароль', '', 'password'),
+    consent = check(card, 'Владелец разрешил создать QR-код', false);
+  const target = node('div');
+  card.append(
+    action('Создать QR-код', async () => {
+      if (!consent.checked) throw Error('Необходимо разрешение владельца');
+      const { pixels } = await api(`/api/routers/${uuid}/wifi-card`, 'POST', {
+        ssid: ssid.value,
+        password: pass.value,
+        consent: true,
+      });
+      pass.value = '';
+      const canvas = node('canvas');
+      canvas.width = canvas.height = pixels.length * 6;
+      const ctx = canvas.getContext('2d');
+      pixels.forEach((row, y) =>
+        row.forEach((dot, x) => {
+          ctx.fillStyle = dot ? 'black' : 'white';
+          ctx.fillRect(x * 6, y * 6, 6, 6);
+        })
+      );
+      target.replaceChildren(
+        canvas,
+        action('Скрыть', () => target.replaceChildren())
+      );
+      setTimeout(() => canvas.remove(), 60000);
+    }),
+    target
+  );
+  card.ontoggle = () => {
+    if (!card.open) {
+      pass.value = '';
+      target.replaceChildren();
+    }
+  };
+  form.append(card);
+}
+function dnsPresets(fields, dns) {
+  const profiles = pref('dnsProfiles', {});
+  const select = choice([
+    ['auto', 'От провайдера'],
+    ['1.1.1.1 1.0.0.1', 'Cloudflare'],
+    ['9.9.9.9 149.112.112.112', 'Quad9'],
+    ['8.8.8.8 8.8.4.4', 'Google'],
+    ...Object.entries(profiles).map(([k, v]) => [v, k]),
+  ]);
+  select.onchange = () => (dns.value = select.value);
+  fields.append(
+    select,
+    action('Сохранить профиль', () => {
+      const name = prompt('Имя профиля в этом браузере')?.trim();
+      if (!name || !dns.value.trim()) return;
+      profiles[name] = dns.value.trim();
+      storePref('dnsProfiles', profiles);
+      select.add(new Option(name, dns.value, true, true));
+    })
+  );
+}
+function accessPoints(wifi, data, enqueue) {
+  for (const [id, ap] of Object.entries(data.aps || {})) {
+    if (ap.mode !== 'ap') continue;
+    const group = node('details');
+    group.append(node('summary', id + ' · ' + (ap.ssid || 'Wi-Fi')));
+    const name = field(group, 'SSID', ap.ssid),
+      password = field(group, 'Новый пароль', '', 'password');
+    group.append(
+      action('Изменить имя', () => enqueue('ssid', id + ' ' + name.value)),
+      action('Сменить пароль', async () => {
+        await enqueue('key', id, password.value);
+        password.value = '';
+      })
+    );
+    if (ap.network === 'guest')
+      for (const [v, title] of [
+        ['on', 'Включить гостевую сеть'],
+        ['off', 'Отключить гостевую сеть'],
+      ])
+        group.append(action(title, () => enqueue('guest', id + ' ' + v)));
+    wifi.append(group);
+  }
+}
+function deviceNavigation(root, r, tab) {
+  const uuid = r.uuid;
+  const bar = node('div', '', 'router-tabs glass-panel');
+  const tabs = [
+    ['overview', 'Обзор', () => devicePage(uuid, 'overview')],
+    ['internet', 'Интернет', () => internetPage(r)],
+    ['wifi', 'Wi-Fi', () => networkPage(r, 'wifi')],
+    ['lan', 'LAN', () => networkPage(r, 'lan')],
+    ['charts', 'Графики', () => devicePage(uuid, 'charts')],
+    ['diagnostics', 'Диагностика', () => devicePage(uuid, 'diagnostics')],
+    ['actions', 'Задачи', () => actionsPage(r)],
+    ['history', 'История', () => timelinePage(r)],
+  ];
+  if (operator()) tabs.push(['backups', 'Копии', () => backupPage(uuid)]);
+  if (admin()) tabs.push(['settings', 'Настройки', () => devicePage(uuid, 'settings')]);
+  for (const [key, text, handler] of tabs) {
+    const b = action(text, handler);
+    if (tab === key) b.setAttribute('aria-current', 'page');
+    bar.append(b);
+  }
+  const related = r.client_id && state.routers.filter((x) => x.client_id === r.client_id);
+  if (operator()) bar.append(action('Действия', () => actionsPage(r)));
+  if (related?.length > 1)
+    bar.append(
+      action('Следующий роутер →', () =>
+        devicePage(related[(related.findIndex((x) => x.uuid === r.uuid) + 1) % related.length].uuid)
+      )
+    );
+  root.prepend(bar);
+  history.replaceState(null, '', '#router/' + uuid + '/' + tab);
+  return tabs;
+}
+function healthText(r) {
+  const h = r.health;
+  if (!h) return '';
+  return (
+    'Состояние · ' +
+    (h.value == null ? 'нет оценки' : h.value + '/100') +
+    (h.missing.length ? ' · частичные данные' : '')
+  );
+}
+function healthBox(container, r) {
+  container.replaceChildren();
+  const h = r.health;
+  if (!h) return;
+  container.append(node('strong', healthText(r)));
+  for (const x of h.reasons) container.append(node('p', '−' + x.cost + ' · ' + x.reason));
+  if (h.missing.length)
+    container.append(
+      node('small', 'Нет свежих данных · ' + h.missing.map((k) => metrics[k]?.[0] || k).join(', '))
+    );
+  container.append(
+    node(
+      'p',
+      'Последняя копия · ' +
+        (r.last_backup ? readableTime(r.last_backup) : 'нет') +
+        ' · Агент ' +
+        (r.agent_version || '—')
+    )
+  );
+}
+async function internetPage(r) {
+  const root = toolPage(r, 'Интернет');
+  const report = block(root, 'WAN · ' + (r.public_ip || '—') + ' · ' + (r.ip_isp || '—'));
+  report.append(
+    action('График задержки', () => devicePage(r.uuid, 'charts', 'ping')),
+    action('Проверки и тест скорости', () => actionsPage(r))
+  );
+  const box = node('div');
+  report.append(box);
+  async function load() {
+    const x = await api(`/api/routers/${r.uuid}/connectivity`);
+    box.replaceChildren();
+    if (!x.traffic) return;
+    const last = x.last;
+    if (last)
+      box.append(
+        node(
+          'p',
+          'Проверка · ' +
+            readableTime(last.stamp) +
+            ' · 1.1.1.1 · потери ' +
+            last.loss +
+            '% · 9.9.9.9 · ' +
+            (last.second ? 'отвечает' : 'нет ответа') +
+            ' · DNS ' +
+            (last.dns_ms ?? '—') +
+            ' мс · jitter ' +
+            (last.jitter ?? '—') +
+            ' мс'
+        )
+      );
+    else box.append(node('p', 'Нет парных измерений. Проверьте версию агента и облегчённый режим.'));
+    grid(
+      box,
+      ['Период', 'WAN ↓ + ↑, оценка', 'Покрытие'],
+      [1, 30].map((days, i) => [
+        days + ' сут.',
+        x.coverage[i] ? prettySize(x.traffic[i]) : '—',
+        Math.round((x.coverage[i] * 100) / (86400 * days)) + '%',
+      ])
+    );
+    box.append(
+      node('h3', 'Оба адреса не отвечали'),
+      node(
+        'small',
+        'Пропуски HTTPS не считаются результатом ping. Недоступность ICMP не всегда означает потерю интернета.'
+      )
+    );
+    if (x.gaps.length)
+      grid(
+        box,
+        ['Начало', 'Конец наблюдения'],
+        x.gaps.map(([a, b]) => [
+          readableTime(a),
+          b ? readableTime(b) : 'Нет подтверждения восстановления',
+        ])
+      );
+    else box.append(node('p', 'Совместных отказов не зарегистрировано'));
+    box.append(node('h3', 'Изменения внешнего IP'));
+    for (const change of x.addresses)
+      box.append(node('p', readableTime(change.stamp) + ' · ' + change.detail));
+  }
+  refreshPage = load;
+  await load();
+}
+function incidentList(target) {
+  for (const x of desk.incidents || []) {
+    const item = node('details', '', 'incident');
+    item.append(
+      node(
+        'summary',
+        'Возможная массовая авария · ' +
+          labels[x.kind] +
+          ' · ' +
+          x.devices.length +
+          ' устройств · ' +
+          readableTime(x.started)
+      )
+    );
+    item.append(
+      node('p', 'Начало в пределах 5 мин · ' + (x.hints.join(' · ') || 'общая причина не установлена'))
+    );
+    const ids = new Set(x.devices);
+    for (const r of state.routers.filter((r) => ids.has(r.uuid)))
+      item.append(action(r.name, () => timelinePage(r)));
+    target.append(item);
+  }
+}
+function restoreDevice() {
+  const [, uuid, tab] = location.hash.split('/');
+  const r = state.routers.find((x) => x.uuid === uuid);
+  if (!r || !location.hash.startsWith('#router/')) return overview();
+  if (tab === 'actions') return actionsPage(r);
+  if (tab === 'history') return timelinePage(r);
+  if (tab === 'internet') return internetPage(r);
+  if (tab === 'wifi' || tab === 'lan') return networkPage(r, tab);
+  if (tab === 'backups' && operator()) return backupPage(uuid);
+  return devicePage(uuid, tab);
 }

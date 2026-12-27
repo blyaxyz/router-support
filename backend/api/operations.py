@@ -3,7 +3,6 @@
 import asyncio
 import csv
 import io
-import ipaddress
 import logging
 import re
 import shutil
@@ -19,7 +18,9 @@ from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.fleet import Customer
 from backend.auth import require_engineer
+from backend.services.actions import CHECKS, GUARDED, script
 from backend.services.maintenance import remote, snapshot
+from backend.services.releases import number
 from backend.vault import vault
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_engineer)])
@@ -95,6 +96,15 @@ def heartbeat_check(database, row, listening):
                 "INSERT INTO router_changes(router_id,stamp,detail) VALUES(?,?,?)",
                 (rid, now, "SSH снова отвечает"),
             )
+        if ok:
+            db.execute(
+                "UPDATE tasks SET status='done',detail='SSH снова отвечает',progress=100,changed=? WHERE router_id=? AND kind='repair' AND status='sent' AND changed<?",
+                (now, rid, now - 10),
+            )
+            db.execute(
+                "UPDATE tasks SET status='done',progress=100,detail='После команды доступны HTTPS и SSH · проверьте состояние службы',changed=? WHERE router_id=? AND status='sent' AND kind IN ('wan','wifi_restart','agent_restart') AND changed<?",
+                (now, rid, now - 8),
+            )
         if busy(db, rid) or now - check["last_retry"] < 300:
             return False
         manual = db.execute(
@@ -105,7 +115,7 @@ def heartbeat_check(database, row, listening):
             if not allowed(db, manual, now, False):
                 return False
             db.execute(
-                "UPDATE tasks SET status='sent',changed=?,detail='Запрос передан агенту' WHERE id=?",
+                "UPDATE tasks SET status='sent',deadline=unixepoch()+300,changed=?,detail='Запрос передан агенту' WHERE id=?",
                 (now, manual["id"]),
             )
         elif listening and not ok and check["misses"] >= 2:
@@ -124,7 +134,26 @@ def check_ssh(router_uuid: str, request: Request):
     with request.app.state.database.connect() as db:
         r = device(db, router_uuid)
     port = request.app.state.session_manager.tunnel_is_listening(r["ssh_port"])
-    return {"port": port, "ssh": port and banner(r["ssh_port"])}
+    result = {"port": port, "ssh": port and banner(r["ssh_port"])}
+    with request.app.state.database.connect() as db:
+        row = db.execute(
+            "SELECT s.id FROM support_sessions s JOIN support_owners o ON o.session_id=s.id WHERE s.router_id=? AND s.status='active' AND o.actor=?",
+            (r["id"], request.state.actor["name"]),
+        ).fetchone()
+    if row and result["ssh"]:
+        try:
+            result["login"] = (
+                remote(
+                    request.app.state.session_manager,
+                    router_uuid,
+                    "printf SSH_OK",
+                    expected_sid=row["id"],
+                )
+                == b"SSH_OK"
+            )
+        except HTTPException:
+            result["login"] = False
+    return result
 
 
 @router.post("/routers/{router_uuid}/repair")
@@ -156,66 +185,33 @@ def repair_ssh(router_uuid: str, request: Request):
 
 
 class Action(BaseModel):
-    kind: Literal["dns", "channel", "reboot"]
+    kind: str = Field(max_length=32)
     value: str = Field(default="", max_length=120)
+    password: str = Field(default="", max_length=63)
     delay: int = Field(default=0, ge=0, le=1440)
+    at: int = Field(default=0, ge=0, le=4102444800)
+    period: int = Field(default=0, ge=0, le=1440)
+    remaining: int = Field(default=0, ge=0, le=60)
     confirm: bool = False
+    after_session: bool = False
 
 
-def script(kind, value):
-    if kind == "reboot" and not value:
-        return (
-            "command -v reboot >/dev/null || exit 1; (sleep 3; reboot) </dev/null >/dev/null 2>&1 &"
-        )
-    if kind == "dns":
-        try:
-            ips = [str(ipaddress.IPv4Address(x)) for x in value.split()]
-        except ValueError:
-            ips = []
-        if value != "auto" and not 1 <= len(ips) <= 2:
-            raise HTTPException(422, "Укажите один или два IPv4 через пробел либо auto")
-        commands = (
-            "uci set network.wan.peerdns=1"
-            if not ips
-            else "uci set network.wan.peerdns=0\n"
-            + "\n".join("uci add_list network.wan.dns=" + ip for ip in ips)
-        )
-        return (
-            """set -e
-command -v ifup >/dev/null
-command -v ubus >/dev/null
-test "$(uci -q get network.wan)" = interface
-test -z "$(uci changes network)"
-trap 'uci revert network' EXIT
-uci -q delete network.wan.dns || :
-"""
-            + commands
-            + """
-uci commit network
-trap - EXIT
-(sleep 2; ubus call network reload && ifup wan) </dev/null >/dev/null 2>&1 &
-"""
-        )
-    if kind == "channel" and re.fullmatch(r"radio[0-9]{1,2} (auto|[1-9][0-9]{0,2})", value):
-        radio, ch = value.split()
-        if ch not in ("auto", "36", "40", "44", "48") and not 1 <= int(ch) <= 13:
-            raise HTTPException(422, "Канал не поддерживается")
-        return f"""set -e
-command -v wifi >/dev/null
-test "$(uci -q get wireless.{radio})" = wifi-device
-test -z "$(uci changes wireless)"
-band="$(uci -q get wireless.{radio}.band || :)"
-case "$band:{ch}" in
-*:auto|2g:[1-9]|2g:1[0-3]|5g:36|5g:40|5g:44|5g:48) ;;
-*) exit 1 ;;
-esac
-trap 'uci revert wireless' EXIT
-uci set wireless.{radio}.channel={ch}
-uci commit wireless
-trap - EXIT
-(sleep 2; wifi reload) </dev/null >/dev/null 2>&1 &
-"""
-    raise HTTPException(422, "Недопустимый параметр")
+def validate_plan(db, t, due, period, remaining, exclude=0):
+    if remaining and (period < 1 or t["kind"] not in CHECKS):
+        raise HTTPException(422, "Повтор доступен для проверок с интервалом от минуты")
+    if not allowed(db, t, due + period * 60 * remaining + (210 if t["kind"] in GUARDED else 15)):
+        raise HTTPException(409, "Нужно больше времени сессии или согласия владельца")
+    for row in db.execute(
+        "SELECT id,due,period,remaining,kind,status FROM tasks WHERE router_id=? AND id!=? AND status IN ('queued','running','waiting')",
+        (t["router_id"], exclude),
+    ):
+        gap = 210 if t["kind"] in GUARDED or row["kind"] in GUARDED else 60
+        if row["status"] == "waiting" or any(
+            abs(row["due"] + 60 * i * row["period"] - due - 60 * j * period) < gap
+            for i in range(row["remaining"] + 1)
+            for j in range(remaining + 1)
+        ):
+            raise HTTPException(409, f"Конфликт с задачей #{row['id']}. Интервал от {gap} с")
 
 
 def allowed(db, t, when, session=True):
@@ -242,6 +238,27 @@ def allowed(db, t, when, session=True):
     )
 
 
+def approved_reboot(db, rid, ident, now):
+    if not ident:
+        return 0
+    row = db.execute(
+        "SELECT * FROM tasks WHERE router_id=? AND id=? AND kind='reboot' AND status='owner' AND due BETWEEN ? AND ?",
+        (rid, ident, now - 120, now),
+    ).fetchone()
+    if not row or busy(db, rid) or not allowed(db, row, now, False):
+        return 0
+    if db.execute(
+        "SELECT 1 FROM tasks WHERE router_id=? AND status IN ('running','waiting')", (rid,)
+    ).fetchone():
+        return 0
+    if db.execute(
+        "UPDATE tasks SET status='sent',changed=?,deadline=?,detail='Перезагрузка разрешена владельцем' WHERE id=? AND status='owner'",
+        (now, now + 300, ident),
+    ).rowcount:
+        return ident
+    return 0
+
+
 @router.post("/routers/{router_uuid}/actions")
 def queue_action(router_uuid: str, data: Action, request: Request):
     if not data.confirm:
@@ -249,22 +266,61 @@ def queue_action(router_uuid: str, data: Action, request: Request):
     script(data.kind, data.value)
     sid, _ = request.app.state.session_manager.access_spec(router_uuid)
     now = int(time.time())
-    due = now + data.delay * 60
+    due = data.at or now + data.delay * 60
+    if due < now:
+        raise HTTPException(422, "Указано прошедшее время")
+    secret = None
+    if data.kind == "key":
+        if len(data.password) < 8 or not data.password.isascii() or not data.password.isprintable():
+            raise HTTPException(422, "Пароль от 8 до 63 печатных ASCII-символов")
+        secret = vault(request.app.state.settings, "task/" + router_uuid).encrypt(
+            (data.password + "\n").encode()
+        )
     with request.app.state.database.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        t = dict(
-            router_id=device(db, router_uuid)["id"], actor=request.state.actor["name"], sid=sid
-        )
-        if not allowed(db, t, due + 10):
-            raise HTTPException(409, "Недостаточно времени сессии или согласия")
-        if db.execute(
-            "SELECT 1 FROM tasks WHERE router_id=? AND status IN ('queued','running') AND abs(due-?)<60",
-            (t["router_id"], due),
-        ).fetchone():
-            raise HTTPException(409, "Разнесите операции минимум на минуту")
+        row = device(db, router_uuid)
+        if data.kind in GUARDED and (number(row["agent_version"]) or ()) < (2026, 12, 27, 4):
+            raise HTTPException(409, "Обновите агент до 2026.12.27.4 для локального отката")
+        t = dict(router_id=row["id"], actor=request.state.actor["name"], sid=sid, kind=data.kind)
+        if data.after_session:
+            if (
+                data.kind != "reboot"
+                or data.remaining
+                or due - now < 60
+                or due - now > 3500
+                or (number(row["agent_version"]) or ()) < (2026, 12, 27, 4)
+            ):
+                raise HTTPException(
+                    422,
+                    "Отдельное разрешение доступно для перезагрузки через 1–58 минут с агентом 2026.12.27.4",
+                )
+            if not allowed(db, t, now) or not allowed(db, t, due, False):
+                raise HTTPException(409, "Срок доступа истекает до перезагрузки")
+            if db.execute(
+                "SELECT 1 FROM tasks WHERE router_id=? AND status IN ('owner','waiting','running','queued')",
+                (row["id"],),
+            ).fetchone():
+                raise HTTPException(409, "На устройстве есть незавершённые задачи")
+            ident = db.execute(
+                """INSERT INTO tasks(router_id,actor,kind,value,due,changed,status,detail) VALUES(?,?,'reboot','',?,?,'owner','Нужны завершение сессии и разрешение владельца на роутере')""",
+                (row["id"], t["actor"], due, now),
+            ).lastrowid
+            return {"id": ident}
+        validate_plan(db, t, due, data.period, data.remaining)
         ident = db.execute(
-            "INSERT INTO tasks(router_id,actor,sid,kind,value,due,changed,status) VALUES(?,?,?,?,?,?,?,'queued')",
-            (*t.values(), data.kind, data.value, due, now),
+            "INSERT INTO tasks(router_id,actor,sid,kind,value,due,changed,status,period,remaining,secret) VALUES(?,?,?,?,?,?,?,'queued',?,?,?)",
+            (
+                row["id"],
+                t["actor"],
+                sid,
+                data.kind,
+                data.value,
+                due,
+                now,
+                data.period,
+                data.remaining,
+                secret,
+            ),
         ).lastrowid
     return {"id": ident}
 
@@ -273,7 +329,7 @@ def queue_action(router_uuid: str, data: Action, request: Request):
 def action_list(router_uuid: str, request: Request):
     with request.app.state.database.connect() as db:
         return [
-            dict(r)
+            public_task(r)
             for r in db.execute(
                 "SELECT * FROM tasks WHERE router_id=? ORDER BY status='queued' DESC,id DESC LIMIT 100",
                 (device(db, router_uuid)["id"],),
@@ -286,7 +342,7 @@ def cancel_action(router_uuid: str, ident: int, request: Request):
     a = request.state.actor
     with request.app.state.database.connect() as db:
         if not db.execute(
-            "UPDATE tasks SET status='cancelled',changed=? WHERE id=? AND router_id=? AND status='queued' AND (actor=? OR ?)",
+            "UPDATE tasks SET status='cancelled',secret=NULL,changed=? WHERE id=? AND router_id=? AND status IN ('queued','owner') AND (actor=? OR ?)",
             (
                 int(time.time()),
                 ident,
@@ -299,62 +355,258 @@ def cancel_action(router_uuid: str, ident: int, request: Request):
     return {"ok": True}
 
 
+@router.get("/tasks")
+def tasks_page(
+    request: Request, page: int = Query(1, ge=1), q: str = "", actor: str = "", status: str = ""
+):
+    a = request.state.actor
+    with request.app.state.database.connect() as db:
+        db.create_function("fold", 1, lambda s: (s or "").casefold())
+        sql = """ FROM tasks t JOIN routers r ON r.id=t.router_id LEFT JOIN equipment e ON e.router_id=r.id LEFT JOIN clients c ON c.id=e.client_id
+        WHERE (:scope IS NULL OR :scope=r.uuid) AND (:status='' OR t.status=:status)
+        AND instr(fold(t.actor),fold(:actor)) AND instr(fold(r.name||' '||r.uuid||' '||CASE WHEN :scope IS NULL THEN coalesce(c.name,'') ELSE '' END),fold(:q))"""
+        params = dict(scope=a["scope"], q=q, status=status, actor=actor, offset=(page - 1) * 25)
+        total = db.execute("SELECT COUNT(*)" + sql, params).fetchone()[0]
+        rows = db.execute(
+            "SELECT t.*,r.name,r.uuid"
+            + sql
+            + " ORDER BY t.status IN ('waiting','running','queued','sent','owner') DESC,t.changed DESC,t.id DESC LIMIT 25 OFFSET :offset",
+            params,
+        )
+        return {"items": [public_task(t) for t in rows], "total": total}
+
+
+def public_task(row):
+    return {k: v for k, v in dict(row).items() if k != "secret"}
+
+
+class Change(BaseModel):
+    decision: Literal["confirm", "rollback", "move", "check"]
+    at: int = Field(default=0, ge=0, le=4102444800)
+
+
+@router.post("/routers/{router_uuid}/actions/{ident}/decision")
+def task_decision(router_uuid: str, ident: int, data: Change, request: Request):
+    manager = request.app.state.session_manager
+    now = int(time.time())
+    with manager.database.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT t.*,unixepoch(r.last_seen) seen FROM tasks t JOIN routers r ON r.id=t.router_id WHERE r.uuid=? AND t.id=? AND t.actor=?",
+            (router_uuid, ident, request.state.actor["name"]),
+        ).fetchone()
+        if not row or not allowed(db, row, now):
+            raise HTTPException(409, "Нужна исходная сессия")
+        if data.decision == "move":
+            if row["status"] != "queued" or data.at < now:
+                raise HTTPException(409, "Выберите будущее время ожидающей задачи")
+            validate_plan(db, row, data.at, row["period"], row["remaining"], ident)
+            db.execute("UPDATE tasks SET due=?,changed=? WHERE id=?", (data.at, now, ident))
+            return {"ok": True}
+        if row["status"] != "waiting" or row["deadline"] <= now:
+            raise HTTPException(409, "Время подтверждения истекло")
+    if data.decision != "rollback":
+        if row["seen"] <= row["changed"] + 3:
+            raise HTTPException(409, "Дождитесь следующего ответа HTTPS от агента")
+        remote(
+            manager,
+            router_uuid,
+            "ping -c 1 -W 3 1.1.1.1 >/dev/null && nslookup openwrt.org >/dev/null",
+            expected_sid=row["sid"],
+            timeout=10,
+        )
+        if data.decision == "check":
+            return {"ok": True}
+    result = remote(
+        manager,
+        router_uuid,
+        f"/usr/sbin/router-support guard-{data.decision} {ident}",
+        expected_sid=row["sid"],
+    )
+    state = (result.decode().strip().splitlines() or [""])[-1]
+    if state not in ("confirmed", "rolledback"):
+        raise HTTPException(502, "Агент не подтвердил действие")
+    with manager.database.connect() as db:
+        db.execute(
+            "UPDATE tasks SET status=?,progress=100,changed=?,detail=? WHERE id=? AND status='waiting'",
+            (
+                state,
+                int(time.time()),
+                "Настройки приняты" if state == "confirmed" else "Конфигурация возвращена",
+                ident,
+            ),
+        )
+    return {"ok": True}
+
+
+class WifiCard(BaseModel):
+    ssid: str = Field(min_length=1, max_length=32)
+    password: str = Field(min_length=8, max_length=63)
+    consent: bool = False
+
+
+@router.post("/routers/{router_uuid}/wifi-card")
+def wifi_card(router_uuid: str, data: WifiCard, request: Request):
+    import qrcode
+
+    if not data.consent:
+        raise HTTPException(409, "Подтвердите разрешение владельца")
+    request.app.state.session_manager.access_spec(router_uuid)
+
+    def escape(value):
+        return re.sub(r'([\\;,:"])', r"\\\1", value)
+
+    code = qrcode.QRCode(border=4)
+    code.add_data(f"WIFI:T:WPA;S:{escape(data.ssid)};P:{escape(data.password)};;")
+    return {"pixels": code.get_matrix()}
+
+
 def process(manager):
     now = int(time.time())
     with manager.database.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute(
-            """UPDATE tasks SET status='cancelled',changed=?,detail='Сессия завершена' WHERE status='queued' AND sid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM support_sessions WHERE id=tasks.sid AND status='active' AND unixepoch(expires_at)>?)""",
+            "UPDATE tasks SET status='expired',changed=?,detail='Нет разрешения, ответа или устройство занято' WHERE status='owner' AND due<?",
+            (now, now - 120),
+        )
+        db.execute(
+            """UPDATE tasks SET status='cancelled',secret=NULL,changed=?,detail='Сессия завершена' WHERE status='queued' AND sid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM support_sessions WHERE id=tasks.sid AND status='active' AND unixepoch(expires_at)>?)""",
             (now, now),
         )
         db.execute(
-            "UPDATE tasks SET status='expired',changed=? WHERE status='queued' AND due<?",
+            "UPDATE tasks SET status='expired',secret=NULL,changed=? WHERE status='queued' AND due<? AND kind='repair'",
             (now, now - 180),
         )
+        db.execute(
+            "UPDATE tasks SET status='unknown',detail='Нет ответа о результате · проверьте устройство' WHERE status IN ('waiting','sent') AND deadline>0 AND deadline+60<?",
+            (now,),
+        )
+        db.execute(
+            """UPDATE tasks SET status='expired',secret=NULL,changed=?,detail='Запуск опоздал более чем на 10 минут'
+        WHERE status='queued' AND due<? AND kind!='repair'""",
+            (now, now - 600),
+        )
         t = db.execute(
-            """SELECT t.*,r.uuid FROM tasks t JOIN routers r ON r.id=t.router_id WHERE status='queued' AND kind!='repair' AND due<=? ORDER BY due LIMIT 1""",
+            """SELECT t.*,r.uuid FROM tasks t JOIN routers r ON r.id=t.router_id WHERE status='queued' AND kind!='repair' AND due<=?
+          AND NOT EXISTS (SELECT 1 FROM tasks b WHERE b.router_id=t.router_id AND b.status IN ('running','waiting','sent') AND (b.status!='sent' OR b.deadline>0))
+          ORDER BY due,t.id LIMIT 1""",
             (now,),
         ).fetchone()
         if not t:
-            return
-        db.execute("UPDATE tasks SET status='running',changed=? WHERE id=?", (now, t["id"]))
+            return False
+        db.execute(
+            "UPDATE tasks SET status='running',progress=10,changed=?,detail='Проверка доступа' WHERE id=?",
+            (now, t["id"]),
+        )
     status = "failed"
     detail = "Не удалось подтвердить выполнение"
+    previous = ""
+    deadline = 0
+    kind = t["kind"]
     try:
 
         def check():
             with manager.database.connect() as db:
-                if not allowed(db, t, time.time()):
+                if not allowed(db, t, time.time() + (200 if kind in GUARDED else 0)):
                     raise HTTPException(409, "Доступ или сессия завершены")
 
         check()
-        if t["kind"] != "reboot":
+        if kind in GUARDED:
             snapshot(
-                manager,
-                t["uuid"],
-                t["actor"],
-                "Перед изменением " + t["kind"],
-                expected_sid=t["sid"],
+                manager, t["uuid"], t["actor"], "Перед изменением " + kind, expected_sid=t["sid"]
             )
         check()
-        remote(manager, t["uuid"], script(t["kind"], t["value"]), expected_sid=t["sid"])
-        status = "sent"
-        detail = "Команда принята · проверьте связь и результат"
+        with manager.database.connect() as db:
+            db.execute(
+                "UPDATE tasks SET progress=50,detail='Команда отправляется' WHERE id=?", (t["id"],)
+            )
+        data = (
+            vault(manager.settings, "task/" + t["uuid"]).decrypt(t["secret"])
+            if t["secret"]
+            else None
+        )
+        begin = time.monotonic()
+        applied = int(time.time())
+        out = remote(
+            manager, t["uuid"], script(kind, t["value"], t["id"]), data=data, expected_sid=t["sid"]
+        )
+        status = "done"
+        detail = "Команда завершена"
+        if kind in GUARDED:
+            status = "waiting"
+            previous = out.decode(errors="replace").strip()[:100] if kind != "key" else "••••"
+            deadline = applied + 180
+            detail = "Ожидается проверка и подтверждение"
+        elif kind in ("reboot", "agent_restart", "wan", "wifi_restart"):
+            status = "sent"
+            deadline = int(time.time()) + 300
+            detail = "Ожидается новый ответ устройства"
+        elif kind == "speed":
+            if len(out) != 4194304:
+                raise HTTPException(502, "Тест не завершён")
+            detail = f"Роутер → сервер по SSH · {len(out) * 8 / 1e6 / max(time.monotonic() - begin, 0.001):.2f} Мбит/с"
+        elif kind in CHECKS:
+            detail = out.decode(errors="replace").strip()[:900]
     except HTTPException as e:
+        status = "failed"
         detail = str(e.detail)
     except Exception:
+        status = "failed"
         logging.exception("Router operation failed")
     with manager.database.connect() as db:
         db.execute(
-            "UPDATE tasks SET status=?,detail=?,changed=? WHERE id=?",
-            (status, detail, int(time.time()), t["id"]),
+            "UPDATE tasks SET status=?,detail=?,changed=?,previous=?,deadline=?,progress=?,secret=NULL WHERE id=? AND status='running'",
+            (
+                status,
+                detail,
+                int(time.time()),
+                previous,
+                deadline,
+                80 if deadline else 100,
+                t["id"],
+            ),
         )
+        if t["remaining"] and kind in CHECKS and allowed(db, t, time.time()):
+            db.execute(
+                """INSERT INTO tasks(router_id,sid,actor,kind,value,due,period,remaining,changed,status)
+              VALUES(?,?,?,?,?,?,?,?,?,'queued')""",
+                (
+                    t["router_id"],
+                    t["sid"],
+                    t["actor"],
+                    kind,
+                    t["value"],
+                    max(t["due"] + 60 * t["period"], int(time.time()) + 1),
+                    t["period"],
+                    t["remaining"] - 1,
+                    int(time.time()),
+                ),
+            )
+    return True
+
+
+async def consumer(manager):
+    while True:
+        try:
+            if await asyncio.to_thread(process, manager):
+                continue
+        except Exception:
+            logging.exception("Task queue unavailable")
+        await asyncio.sleep(2)
 
 
 async def worker(manager):
     with manager.database.connect() as db:
         db.execute(
-            "UPDATE tasks SET status='failed',detail='Сервер перезапущен' WHERE status='running'"
+            "UPDATE tasks SET status='unknown',secret=NULL,detail='Сервер перезапущен' WHERE status='running'"
         )
+    async with asyncio.TaskGroup() as group:
+        for _ in range(4):
+            group.create_task(consumer(manager))
+        await housekeeping(manager)
+
+
+async def housekeeping(manager):
     last_hour = None
     while True:
         try:
@@ -368,10 +620,9 @@ async def worker(manager):
                     db.execute("DELETE FROM db_sizes WHERE hour<?", (hour - 744,))
                     db.execute("DELETE FROM lan_clients WHERE last_seen<unixepoch()-2592000")
                 last_hour = hour
-            await asyncio.to_thread(process, manager)
         except Exception:
             logging.exception("Task queue unavailable")
-        await asyncio.sleep(3)
+        await asyncio.sleep(60)
 
 
 @router.get("/routers/{router_uuid}/timeline")
@@ -439,6 +690,8 @@ NETWORK = r"""
 date +%s
 echo RADIO
 uci show wireless 2>/dev/null | grep -E '^wireless\.radio[0-9]+\.(band|channel|disabled)='
+echo AP
+uci show wireless 2>/dev/null | grep -E '^wireless\.[A-Za-z0-9_]+\.(mode|network|ssid)='
 echo DNS
 uci -q get network.wan.dns
 echo LEASE
@@ -458,6 +711,7 @@ MAC = r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}"
 
 def network(raw):
     stations = {}
+    aps = {}
     radios = {}
     wifi = []
     clock = 0
@@ -466,7 +720,7 @@ def network(raw):
     station = None
     for line in raw.decode(errors="replace").splitlines():
         line = line.strip()
-        if line in ("RADIO", "DNS", "LEASE", "NEIGH", "END"):
+        if line in ("RADIO", "AP", "DNS", "LEASE", "NEIGH", "END"):
             mode = line
             continue
         if line.startswith("WIFI "):
@@ -482,6 +736,10 @@ def network(raw):
             clock = int(line)
         if mode == "DNS":
             dns = line
+        if mode == "AP":
+            pair = re.fullmatch(r"wireless\.([A-Za-z0-9_]+)\.(mode|network|ssid)='(.*)'", line)
+            if pair:
+                aps.setdefault(pair[1], {})[pair[2]] = pair[3]
         if mode == "RADIO":
             m = re.fullmatch(r"wireless\.(radio\d+)\.(band|channel|disabled)='?([a-z0-9]+)'?", line)
             if m:
@@ -533,7 +791,7 @@ def network(raw):
     for radio in wifi:
         if radio.get("channel active time") and "channel busy time" in radio:
             radio["load"] = round(100 * radio["channel busy time"] / radio["channel active time"])
-    return dict(stations=stations, radios=radios, wifi=wifi, dns=dns)
+    return dict(aps=aps, stations=stations, radios=radios, wifi=wifi, dns=dns)
 
 
 @router.post("/routers/{router_uuid}/network")
@@ -725,7 +983,11 @@ def client_import(request: Request, data: ImportBatch):
         raise HTTPException(422, "Нужен CSV с заголовками из экспорта и полем name")
     with request.app.state.database.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        known = {x[0].strip().casefold() for x in db.execute("SELECT name FROM clients")}
+
+        def identity(fields):
+            return tuple((v or "").strip().casefold() for v in fields)
+
+        known = {identity(x) for x in db.execute("SELECT name,contact,address FROM clients")}
         added = skipped = 0
         try:
             for i, row in enumerate(reader, 2):
@@ -733,8 +995,11 @@ def client_import(request: Request, data: ImportBatch):
                     raise HTTPException(422, "Максимум 500 строк")
                 if None in row:
                     raise HTTPException(422, f"Лишние столбцы в строке {i}")
+                for key, value in row.items():
+                    if value and re.match(r"^'\s*[=+@-]", value):
+                        row[key] = value[1:]
                 obj = Customer.model_validate(row)
-                key = obj.name.casefold()
+                key = identity((obj.name, obj.contact, obj.address))
                 if key in known:
                     skipped += 1
                     continue

@@ -118,6 +118,7 @@ def named_login(request, supplied):
 
 # Named accounts default to deny for new endpoints. A scoped account sees only its router.
 READ = {
+    "internet_history",
     "timeline",
     "check_ssh",
     "profile",
@@ -139,6 +140,9 @@ WORK = {
     "purge_stations",
     "queue_action",
     "cancel_action",
+    "tasks_page",
+    "wifi_card",
+    "task_decision",
     "action_list",
     "repair_ssh",
     "start_support",
@@ -190,6 +194,7 @@ def authorize(request, actor):
             not in {
                 "start_support",
                 "update_router_notes",
+                "tasks_page",
                 "action_list",
                 "cancel_action",
                 "repair_ssh",
@@ -201,6 +206,8 @@ def authorize(request, actor):
                     "network_state",
                     "rename_station",
                     "purge_stations",
+                    "task_decision",
+                    "wifi_card",
                     "queue_action",
                     "create_terminal_ticket",
                     "upload",

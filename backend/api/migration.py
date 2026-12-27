@@ -20,4 +20,7 @@ def migration_progress(request: Request):
         jobs = db.execute(
             "SELECT COUNT(*) FROM releases_queue WHERE status IN ('queued','installing','verifying')"
         ).fetchone()[0]
+        jobs += db.execute(
+            "SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running','owner','waiting')"
+        ).fetchone()[0]
     return {"devices": [dict(row) for row in rows], "sessions": busy, "jobs": jobs}

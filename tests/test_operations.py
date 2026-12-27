@@ -59,7 +59,10 @@ def test_tasks(site, monkeypatch):
           VALUES (1,datetime('now'),datetime('now','+1 hour'),'active','test',31011,31012,31013)""")
         db.execute("INSERT INTO support_owners VALUES(1,'bootstrap',0)")
     monkeypatch.setattr(mgr, "access_spec", lambda r: (1, []))
+    with state.database.connect() as db:
+        db.execute("UPDATE routers SET agent_version='2026.12.27.4'")
     run = Mock()
+    run.remote.return_value = b"auto"
     monkeypatch.setattr(ops, "snapshot", run.snapshot)
     monkeypatch.setattr(ops, "remote", run.remote)
     url = BASE + "/actions"
@@ -85,7 +88,10 @@ def test_tasks(site, monkeypatch):
         ops.process(mgr)
         return client.get(url, headers=ADMIN).json()[0]["status"]
 
-    assert due() == "sent"
+    assert due() == "waiting"
+    assert client.get(url, headers=ADMIN).json()[0]["previous"] == "auto"
+    with state.database.connect() as db:
+        db.execute("UPDATE tasks SET status='confirmed' WHERE status='waiting'")
     assert [c[0] for c in run.mock_calls] == ["snapshot", "remote"]
     assert "uci commit network" in run.remote.call_args.args[2]
     ident = queue()

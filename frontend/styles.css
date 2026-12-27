@@ -818,3 +818,14 @@ body[data-role="observer"] .primary-actions { grid-template-columns:1fr; }
 .op-event {display:grid;grid-template-columns:170px 125px minmax(0,1fr);gap:10px;padding:14px 0;border-bottom:1px solid var(--line);font-size:.9rem}
 .op-event time {color:var(--muted)}
 @media(max-width:720px){.op-event{grid-template-columns:1fr auto}.op-event span{grid-column:1/-1}}
+
+.router-tabs {position:sticky;top:8px;z-index:4;display:flex;gap:6px;max-width:100%;min-width:0;overflow-x:auto;background:var(--panel,#142733);backdrop-filter:blur(20px);padding:9px;border-radius:16px}
+.router-tabs button {white-space:nowrap;flex-shrink:0;padding:9px 13px;font-size:.86rem}
+.router-tabs button[aria-current] {background:#51ddbb;color:#072027}
+.task-buttons {display:grid;min-width:144px;gap:4px}
+.task-buttons button {font-size:.82rem;padding:9px}
+.guard-clock {color:#eb9844}
+.device-score,.incident {border-inline-start:3px solid #21bd94;margin:14px 0;padding:8px 14px}
+.incident {border-color:#e48c44;overflow-wrap:anywhere}
+.incident summary{font-weight:600;cursor:pointer}
+.op-fields canvas,.work-block details canvas{max-width:100%;height:auto}

@@ -8,13 +8,14 @@ umask 077
 
 CONFIG_DIR="${ROUTER_SUPPORT_CONFIG_DIR:-/etc/router-support}"
 CONFIG_FILE="$CONFIG_DIR/config"
+guard_dir="$CONFIG_DIR/network-guard"
 STATE_FILE="$CONFIG_DIR/state"
 KEY_FILE="$CONFIG_DIR/id_router_support"
 # Dropbear uses root's passwd home directory even when procd exports HOME=/.
 KNOWN_HOSTS="/root/.ssh/known_hosts"
 TUNNEL_PID=""
 TUNNEL_CONNECTED="false"
-AGENT_VERSION="2026.12.27.3"
+AGENT_VERSION="2026.12.27.4"
 NOTIFIED_VERSION=""
 HTTP_RESPONSE=""
 
@@ -395,6 +396,86 @@ notify_update() {
     fi
 }
 
+# The rollback record survives a reboot. Only the boot marker lives in RAM.
+guard_finish() {
+    id="$1"
+    case "$id" in ''|*[!0-9]*) return 1 ;; esac
+    decision="$2"
+    [ -s "$guard_dir/id" ] && [ "$(cat "$guard_dir/id")" = "$id" ] || return 1
+    package="$(cat "$guard_dir/package")"
+    case "$package" in network|wireless) ;; *) return 1 ;; esac
+    if [ "$decision" = confirm ]; then
+        [ -f "/tmp/router-support-guard-$id" ] && [ "$(cut -d. -f1 /proc/uptime)" -lt "$(cat "$guard_dir/end")" ] || return 1
+        mv "$guard_dir" "$guard_dir.confirmed-$id" || return 1
+        rm -f "$guard_dir.confirmed-$id/"*
+        rmdir "$guard_dir.confirmed-$id"
+        result=confirmed
+    else
+        # The atomic rename selects exactly one winner against simultaneous confirmation.
+        if [ -e "$guard_dir.restore" ]; then return 1; fi
+        mv "$guard_dir" "$guard_dir.restore" || return 1
+        guard_restore || return 1
+        result=rolledback
+    fi
+    rm -f "/tmp/router-support-guard-$id"
+    echo "$id $result" > "$CONFIG_DIR/network-result"
+    echo "$result"
+}
+
+guard_restore() (
+    lock=/tmp/router-support-restoring
+    mkdir "$lock" 2>/dev/null || exit 1
+    trap 'rmdir "$lock"' EXIT
+    restore_package
+)
+
+restore_package() {
+    saved="$guard_dir.restore"
+    package="$(cat "$saved/package")" || return 1
+    case "$package" in network|wireless) ;; *) return 1 ;; esac
+    cp "$saved/original" "/etc/config/.$package.router-support" || return 1
+    mv -f "/etc/config/.$package.router-support" "/etc/config/$package" || return 1
+    uci -q revert "$package" || :
+    if [ "$package" = wireless ]; then wifi reload || return 1
+    else ubus call network reload && ifup wan || return 1; fi
+    echo "$(cat "$saved/id") rolledback" > "$CONFIG_DIR/network-result"
+    rm -f "$saved/"*
+    rmdir "$saved"
+}
+
+guard_check() {
+    if [ -d "$guard_dir.restore" ]; then
+        guard_restore || log 'Retrying local configuration rollback failed'
+    fi
+    [ -s "$guard_dir/id" ] || return 0
+    id="$(cat "$guard_dir/id")" || return 0
+    if [ ! -f "/tmp/router-support-guard-$id" ] || [ "$(cut -d. -f1 /proc/uptime)" -ge "$(cat "$guard_dir/end")" ]; then
+        guard_finish "$id" rollback || :
+    fi
+}
+
+guard_begin() {
+    id="$1"
+    package="$2"
+    case "$id" in ''|*[!0-9]*) return 1 ;; esac
+    case "$package" in network|wireless) ;; *) return 1 ;; esac
+    [ ! -e "$guard_dir" ] && [ ! -e "$guard_dir.restore" ] || return 1
+    [ -f "/etc/config/$package" ] && [ ! -L "/etc/config/$package" ] || return 1
+    staged="$(uci changes "$package")" || return 1
+    [ -z "$staged" ] || return 1
+    tmp="$(mktemp -d "$CONFIG_DIR/guard.XXXXXX")"
+    cp "/etc/config/$package" "$tmp/original"
+    echo "$package" > "$tmp/package"
+    echo "$id" > "$tmp/id"
+    echo "$(( $(cut -d. -f1 /proc/uptime) + 180 ))" > "$tmp/end"
+    sync
+    touch "/tmp/router-support-guard-$id"
+    rm -f "$CONFIG_DIR/network-result"
+    mv "$tmp" "$guard_dir"
+    sync
+    (trap '' HUP; sleep 180; /usr/sbin/router-support guard-rollback "$id") </dev/null >/dev/null 2>&1 &
+}
+
 collect_metrics() {
     # Carry counters in the heartbeat process, without writing flash.
     now_up="$(cut -d. -f1 /proc/uptime)"
@@ -433,9 +514,20 @@ collect_metrics() {
             if pidof "$service" >/dev/null 2>&1; then running=1; fi
             stats="$stats,\"$service\":$running"
         done
-        if [ "$((now_up - ${LAST_PING:-0}))" -ge 300 ]; then
+        if [ -z "${LAST_PING:-}" ] || [ "$((now_up - LAST_PING))" -ge 300 ]; then
             LAST_PING="$now_up"
+            quality=""
+            dns_start="$(awk '{printf "%d",$1*1000}' /proc/uptime)"
+            if timeout 4 nslookup openwrt.org >/dev/null 2>&1; then
+                dns_end="$(awk '{printf "%d",$1*1000}' /proc/uptime)"
+                quality=",\"dns_ms\":$((dns_end - dns_start))"
+            fi
+            second=0
+            if ping -c 1 -W 2 9.9.9.9 >/dev/null 2>&1; then second=1; fi
+            quality="$quality,\"second\":$second"
             probe="$(ping -c 3 -W 1 1.1.1.1 2>/dev/null | awk '
+              /time=/{for(i=1;i<=NF;i++)if($i~/^time=/){t=substr($i,6)+0;if(n>0){d=t-prev;j+=(d<0?-d:d)}prev=t;n++}}
+              END{if(n>1)printf ",\"jitter\":%.1f",j/(n-1)}
               /packet loss/{for(i=1;i<=NF;i++)if($i~/%/){printf ",\"loss\":%d",$i+0}}
               /min\/avg/{split($4,a,"/");printf ",\"ping\":%.1f",a[2]}')"
         fi
@@ -540,7 +632,26 @@ heartbeat() {
         if [ "$approval_time" -gt "$(( $(date +%s) - 600 ))" ]; then approved=true; fi
     fi
     read_tunnel_status
-    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2,\"agent_version\":\"$AGENT_VERSION\",\"recovery_capable\":true,\"owner_approved\":$approved$METRICS$TUNNEL_REPORT}"
+    extra=""
+    approved_job=""
+    if [ -s "$CONFIG_DIR/reboot-approval" ] && [ -f /tmp/router-support-reboot-active ]; then
+        read -r job_id job_end < "$CONFIG_DIR/reboot-approval" || return 1
+        case "$job_id" in ''|*[!0-9]*) return 1 ;; esac
+        if [ "$(cut -d. -f1 /proc/uptime)" -lt "$job_end" ]; then
+            approved_job="$job_id"
+            extra=",\"approved_reboot\":$job_id"
+        fi
+    fi
+    if [ -f "$CONFIG_DIR/network-result" ]; then
+        read -r gid outcome < "$CONFIG_DIR/network-result" || :
+        case "${gid:-}" in ''|*[!0-9]*) ;; *)
+            case "${outcome:-}" in confirmed|rolledback) extra="$extra,\"guard_result\":\"$gid $outcome\"" ;; esac ;;
+        esac
+    fi
+    if [ "${LITE_MODE:-true}" != true ] && [ -n "${quality:-}" ]; then
+        extra="$extra,\"quality\":{\"probe\":$LAST_PING$quality}"
+    fi
+    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2,\"agent_version\":\"$AGENT_VERSION\",\"recovery_capable\":true,\"owner_approved\":$approved$METRICS$TUNNEL_REPORT$extra}"
     if ! http_post_json heartbeat "$SERVER_URL/api/routers/heartbeat" \
         "$DEVICE_TOKEN" "$body" '.support_public_key'; then
         return 1
@@ -596,6 +707,15 @@ heartbeat() {
         ssh-ed25519\ *|ssh-rsa\ *) install_support_key "$support_key" ;;
         *) log "heartbeat response has no valid support key"; return 1 ;;
     esac
+    if [ -n "$approved_job" ] && [ "$(json_get "$response" '.run_reboot' || :)" = "$approved_job" ]; then
+        if [ -f /tmp/router-support-reboot-active ] && [ ! -e "$guard_dir" ] &&
+            [ ! -e "$guard_dir.restore" ] && [ "$(cat "$CONFIG_DIR/reboot-approval" 2>/dev/null || :)" = "$approved_job $job_end" ] &&
+            [ "$(cut -d. -f1 /proc/uptime)" -lt "$job_end" ]; then
+            rm -f /tmp/router-support-reboot-active "$CONFIG_DIR/reboot-approval" || return 1
+            log "Owner-approved scheduled reboot #$approved_job"
+            reboot
+        fi
+    fi
 }
 
 install_support_key() {
@@ -729,6 +849,7 @@ run_heartbeat_loop() {
     tunnel_state="unknown"
     log "heartbeat loop started for $SERVER_URL (interval ${HEARTBEAT_INTERVAL:-30}s)"
     while :; do
+        guard_check || :
         if [ "$(( $(date +%s) - ${LAST_CLEAN:-0} ))" -ge 3600 ]; then
             LAST_CLEAN="$(date +%s)"
             for upload in /tmp/support-????????????????-*; do
@@ -928,6 +1049,16 @@ if [ "${1:-}" = version ]; then
 fi
 load_config
 case "${1:-run}" in
+    guard-begin) guard_begin "$2" "$3" ;;
+    guard-confirm) guard_finish "$2" confirm ;;
+    guard-rollback) guard_finish "$2" rollback ;;
+    approve-reboot)
+        case "${2:-}" in ''|0*|*[!0-9]*) echo "Specify a positive job ID" >&2; exit 1 ;; esac
+        [ "${#2}" -le 15 ] || exit 1
+        echo "$2 $(( $(cut -d. -f1 /proc/uptime) + 3600 ))" >"$CONFIG_DIR/reboot-approval"
+        touch /tmp/router-support-reboot-active
+        echo "Reboot #$2 approved once for the next hour" ;;
+    revoke-reboot) rm -f /tmp/router-support-reboot-active "$CONFIG_DIR/reboot-approval" ;;
     approve) date +%s >"$CONFIG_DIR/approved"; echo "Support approved for the next heartbeat" ;;
     register) register_device ;;
     heartbeat) heartbeat ;;

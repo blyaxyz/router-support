@@ -26,9 +26,9 @@ from backend.ip_lookup import enrich_router_ip
 from backend.schemas import (
     HeartbeatRequest,
     HeartbeatResponse,
+    PendingConnectionResponse,
     RegisterRequest,
     RegisterResponse,
-    PendingConnectionResponse,
     RenameRouterRequest,
     RouterNotesRequest,
 )
@@ -396,6 +396,27 @@ def heartbeat(
             "SELECT lite FROM equipment WHERE router_id=?", (router_id,)
         ).fetchone()
         if payload.metrics:
+            uptime = payload.metrics.get("uptime")
+            if uptime is not None:
+                connection.execute(
+                    """UPDATE tasks SET status='done',detail='Перезагрузка подтверждена по uptime',progress=100,changed=? WHERE router_id=? AND kind='reboot' AND status='sent' AND ? < ?-changed+2 AND ?-changed>=5""",
+                    (stamp, router_id, uptime, stamp, stamp),
+                )
+        run_reboot = 0
+        if payload.approved_reboot and not settings.migration_server_url:
+            from backend.api.operations import approved_reboot
+
+            run_reboot = approved_reboot(connection, router_id, payload.approved_reboot, stamp)
+        if payload.guard_result:
+            ident, result = payload.guard_result.split()
+            connection.execute(
+                """UPDATE tasks SET status=?,changed=?, detail=CASE WHEN ?='confirmed' THEN 'Настройки приняты' ELSE 'Возвращена предыдущая конфигурация' END
+            WHERE router_id=? AND id=? AND status IN ('waiting','unknown','running','failed')""",
+                (result, stamp, result, router_id, int(ident)),
+            )
+        if payload.metrics:
+            if payload.quality:
+                payload.metrics.update(payload.quality)
             connection.execute(
                 """INSERT OR REPLACE INTO samples(router_id,stamp,data)
                                VALUES(?,?,?)""",
@@ -430,6 +451,7 @@ def heartbeat(
         reconnect = heartbeat_check(request.app.state.database, row, listening)
     return HeartbeatResponse(
         reconnect=reconnect,
+        run_reboot=run_reboot,
         lite_mode=bool(policy and policy["lite"]),
         agent_update=agent.version if agent and agent.newer_than(payload.agent_version) else "",
         server_time=now,

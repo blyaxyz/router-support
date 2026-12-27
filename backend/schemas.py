@@ -58,7 +58,21 @@ class RegisterResponse(BaseModel):
 
 
 MetricName = Literal[
-    "cpu", "ram", "flash", "uptime", "temp", "rx", "tx", "ping", "loss", "wifi", "v2raya", "nfqws2"
+    "cpu",
+    "ram",
+    "flash",
+    "uptime",
+    "temp",
+    "rx",
+    "tx",
+    "ping",
+    "loss",
+    "jitter",
+    "dns_ms",
+    "second",
+    "wifi",
+    "v2raya",
+    "nfqws2",
 ]
 
 
@@ -86,6 +100,9 @@ class TunnelReport(BaseModel):
 
 
 class HeartbeatRequest(BaseModel):
+    quality: dict[Literal["probe", "dns_ms", "second", "jitter"], FiniteFloat] | None = None
+    approved_reboot: int = Field(default=0, ge=0, le=10**15)
+    guard_result: str = Field(default="", pattern=r"^(?:|[0-9]{1,18} (?:confirmed|rolledback))$")
     recovery_capable: bool = False
     tunnel_diag: TunnelReport | None = None
     metrics: dict[MetricName, FiniteFloat] | None = None
@@ -129,6 +146,7 @@ class HeartbeatResponse(BaseModel):
     ssh_server_port: int
     tunnel_connected: bool
     reconnect: bool = False
+    run_reboot: int = 0
 
 
 class SupportSessionResponse(BaseModel):
@@ -159,6 +177,9 @@ class PendingConnectionResponse(BaseModel):
 
 
 class RouterResponse(BaseModel):
+    drops: int = 0
+    last_backup: int | None = None
+    health: dict | None = None
     tunnel_diag: TunnelReport | None = None
     agent_tag: str = ""
     agent_job: str | None = None

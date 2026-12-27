@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -6,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from backend.auth import require_engineer
 from backend.schemas import RouterResponse
 from backend.services.availability import LATEST, classify
+from backend.services.insights import connectivity, score
 from backend.services.releases import supports_rollout
 from backend.services.rollout import public_key
 
@@ -17,7 +19,9 @@ router = APIRouter(
 def inventory(request, uuid=None):
     uuid = uuid or request.state.actor["scope"]
     query = (
-        """SELECT EXISTS(SELECT 1 FROM ssh_checks WHERE router_id=r.id AND ok=0 AND stamp>unixepoch()-90) ssh_failed,e.client_id, COALESCE(e.lite,0) AS lite, COALESCE(e.consent,0) AS consent,
+        """SELECT (SELECT COUNT(*) FROM availability WHERE router_id=r.id AND status!='online' AND observed_at>=?) drops,
+               (SELECT max(stamp) FROM snapshots WHERE router_id=r.id) last_backup,
+               EXISTS(SELECT 1 FROM ssh_checks WHERE router_id=r.id AND ok=0 AND stamp>unixepoch()-90) ssh_failed,e.client_id, COALESCE(e.lite,0) AS lite, COALESCE(e.consent,0) AS consent,
                       COALESCE(e.approved,0) AS approved, r.tunnel_diag AS report, m.data AS sample, m.stamp AS sample_at, r.uuid, r.name, agent_version, model, firmware, ram_mb, mac_address, ssh_port,
                       notes, public_ip, ip_country, ip_region, ip_city, ip_isp, ip_asn,
                       created_at, last_seen, q.status AS agent_job, q.version AS job_version, a.status AS observed, a.observed_at
@@ -30,7 +34,7 @@ def inventory(request, uuid=None):
     with request.app.state.database.connect() as db:
         rows = db.execute(
             query + (" WHERE r.uuid=?" if uuid else " ORDER BY r.name"),
-            (uuid,) if uuid else (),
+            ((datetime.now(UTC) - timedelta(days=1)).isoformat(),) + ((uuid,) if uuid else ()),
         ).fetchall()
     threshold = datetime.now(UTC) - timedelta(
         seconds=request.app.state.settings.heartbeat_timeout_seconds
@@ -58,12 +62,45 @@ def inventory(request, uuid=None):
                 status_since=row["observed_at"] if status == row["observed"] else None,
             )
         )
+    for item in result:
+        item.health = score(item, int(time.time()))
     return result
 
 
-@router.get("", response_model=list[RouterResponse])
-def list_routers(request: Request):
-    return inventory(request)
+@router.get("")
+def list_routers(request: Request, delta: str = ""):
+    rows = inventory(request)
+    if not delta:
+        return rows
+    import hashlib
+
+    from fastapi.responses import JSONResponse
+
+    state = request.app.state
+    scope = request.state.actor["scope"] or ""
+    previous = getattr(state, "inventory_cache", {}).get((scope, delta), {})
+    changes = []
+    versions = {}
+    for item in rows:
+        value = item.model_dump(mode="json")
+        key = value["uuid"]
+        digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+        versions[key] = digest
+        if previous.get(key) != digest:
+            changes.append(value)
+    token = hashlib.sha256(json.dumps(versions, sort_keys=True).encode()).hexdigest()
+    cache = getattr(state, "inventory_cache", {})
+    state.inventory_cache = {**dict(list(cache.items())[-15:]), (scope, token): versions}
+    return JSONResponse({"revision": token, "items": changes, "order": list(versions)})
+
+
+@router.get("/{router_uuid}/connectivity")
+def internet_history(router_uuid: str, request: Request):
+    with request.app.state.database.connect() as db:
+        row = db.execute("SELECT id FROM routers WHERE uuid=?", (router_uuid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Устройство недоступно")
+        return connectivity(db, row[0], int(time.time()))
 
 
 @router.get("/{router_uuid}", response_model=RouterResponse)

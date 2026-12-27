@@ -507,6 +507,7 @@ function refreshWorkspace() {
   window.scrollTo(0, pos);
 }
 
+let inventoryVersion='initial';
 async function loadRouters() {
   if (changingSession) return;
   const current = ++revision;
@@ -514,7 +515,7 @@ async function loadRouters() {
   byId('sync').textContent = 'Обновление…';
   try {
     const [context, responses]=await Promise.all([loadDesk(),Promise.all([
-      fetch('/api/routers'),
+      fetch(`/api/routers?delta=${inventoryVersion}`),
       fetch('/api/sessions/active'),
       fetch('/api/routers/pending-connections'),
     ])]);
@@ -522,8 +523,16 @@ async function loadRouters() {
       requireAccess(response);
       if (!response.ok) throw new Error('Ошибка API ' + response.status);
     }
-    const [routers, active, pending] = await Promise.all(responses.map(r => r.json()));
+    const [packet, active, pending] = await Promise.all(responses.map(r => r.json()));
     if (current !== revision) return;
+    let routers=packet;
+    if(!Array.isArray(packet)){
+      const map=new Map(state.routers.map(r=>[r.uuid,r]));
+      packet.items.forEach(r=>map.set(r.uuid,r));
+      routers=packet.order.map(id=>map.get(id));
+      if(routers.some(x=>!x)){inventoryVersion='initial';throw Error('Повторная синхронизация')}
+      inventoryVersion=packet.revision;
+    }
     applyDesk(context);
     notifyChanges(routers);
     state.routers = routers;

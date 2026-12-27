@@ -122,6 +122,24 @@ function applyDesk({ info, clients }) {
   desk.failed = !info || !clients;
   desk.current = new Set(desk.alerts.filter((a) => !a.ended).map((a) => a.uuid));
   const fresh = new Set();
+  for (const t of desk.completed || []) {
+    const key = 'task' + t.id + t.status;
+    fresh.add(key);
+    if (
+      previousAlerts &&
+      !previousAlerts.has(key) &&
+      pref('notify', false) &&
+      window.Notification?.permission === 'granted'
+    ) {
+      try {
+        new Notification('Задача #' + t.id + ' · ' + t.name, {
+          body: taskStates[t.status],
+          tag: 'task-' + t.id,
+        });
+      } catch {}
+    }
+  }
+  const grouped = new Set();
   for (const a of desk.alerts) {
     const key = a.id + '-' + a.ended;
     fresh.add(key);
@@ -132,6 +150,17 @@ function applyDesk({ info, clients }) {
       window.Notification?.permission === 'granted'
     ) {
       try {
+        const cluster =
+          !a.ended && desk.incidents?.find((x) => x.kind === a.kind && x.devices.includes(a.uuid));
+        if (cluster) {
+          if (!grouped.has(cluster))
+            new Notification('Возможная массовая авария', {
+              body: a.label + ' · устройств ' + cluster.devices.length,
+              tag: 'incident-' + cluster.started,
+            });
+          grouped.add(cluster);
+          continue;
+        }
         new Notification(a.ended ? 'Проблема снята' : 'Router Support', {
           body: a.name + ' · ' + a.label,
           tag: 'router-' + a.id,
@@ -173,6 +202,7 @@ function decorateCard(card, r) {
   });
   star.title = favorite ? 'Убрать из избранного' : 'В избранное';
   line.append(star);
+  if (r.health) line.append(node('small', healthText(r)));
   if (c) line.append(action(c.name, () => customerPage(c)));
   if (operator()) line.append(action('Действия', () => actionsPage(r)));
   if (r.consent) line.append(node('small', consentText(r)));
@@ -216,6 +246,11 @@ function renderDesk() {
   const box = byId('priorities');
   box.replaceChildren();
   box.hidden = false;
+  incidentList(box);
+  if (desk.completed?.length) {
+    const t = desk.completed[0];
+    box.append(action('Задача #' + t.id + ' · ' + t.name + ' · ' + taskStates[t.status], tasksPage));
+  }
   const issues = state.routers
     .filter(problem)
     .sort(
@@ -769,6 +804,7 @@ function alertsPage() {
   let pageNo = 1;
   function show() {
     list.replaceChildren();
+    if (filter.value !== 'closed') incidentList(list);
     const rows = desk.alerts.filter((a) =>
       filter.value === 'closed' ? a.ended : !a.ended && (filter.value !== 'open' || !a.actor)
     );

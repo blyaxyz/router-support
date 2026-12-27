@@ -73,6 +73,7 @@ def evaluate(manager):
         }
         rows = db.execute(
             """SELECT r.id,r.name,r.ram_mb,a.status,a.observed_at,s.stamp,s.data,c.until_date,m.until_time,
+            (SELECT created_at FROM event_logs WHERE category='backup' AND level IN ('WARNING','ERROR') AND router_uuid=r.uuid ORDER BY id DESC LIMIT 1) backup_error,
             (SELECT COUNT(*) FROM availability WHERE router_id=r.id AND status!='online' AND observed_at>=?) flaps,
             (SELECT status FROM releases_queue WHERE router_id=r.id ORDER BY id DESC LIMIT 1) job
             FROM routers r LEFT JOIN equipment e ON e.router_id=r.id LEFT JOIN clients c ON c.id=e.client_id
@@ -90,15 +91,12 @@ def evaluate(manager):
                 alerts[r["status"]] = "Нет связи" if r["status"] == "offline" else "Без SSH"
             if r["flaps"] >= cfg.flaps:
                 alerts["flaps"] = "Нестабильная связь за час"
-            backup = db.execute(
-                "SELECT created_at FROM event_logs WHERE category='backup' AND level IN ('WARNING','ERROR') AND router_uuid=(SELECT uuid FROM routers WHERE id=?) ORDER BY id DESC LIMIT 1",
-                (rid,),
-            ).fetchone()
+            backup = r["backup_error"]
             if (
                 backup
                 and not db.execute(
                     "SELECT 1 FROM snapshots WHERE router_id=? AND stamp>=unixepoch(?)",
-                    (rid, backup[0]),
+                    (rid, backup),
                 ).fetchone()
             ):
                 alerts["backup"] = "Ошибка резервирования"
@@ -192,15 +190,42 @@ def desk_status(request: Request):
                     "SELECT t.*,c.name AS client FROM cases t JOIN clients c ON c.id=t.client_id ORDER BY t.id DESC LIMIT 3"
                 )
             ]
-        trends = {}
-        for rid, uuid in db.execute(
-            "SELECT id,uuid FROM routers WHERE ? IS NULL OR uuid=?", (scope, scope)
-        ):
-            samples = db.execute(
-                "SELECT data FROM samples WHERE router_id=? ORDER BY stamp DESC LIMIT 12", (rid,)
+        from backend.services.insights import incidents
+
+        clusters = incidents(
+            db.execute(
+                """SELECT r.uuid,r.ip_isp,r.ip_region,r.ip_city,r.agent_version,r.model,
+            CASE WHEN a.kind='degraded' THEN json_extract(r.tunnel_diag,'$.reason') END reason,a.kind,a.started
+            FROM desk_alerts a JOIN routers r ON r.id=a.router_id LEFT JOIN desk_mute m ON m.router_id=r.id
+            WHERE a.ended IS NULL AND a.kind IN ('offline','degraded') AND coalesce(m.until_time,0)<=unixepoch()
+            AND (? IS NULL OR r.uuid=?)""",
+                (scope, scope),
             )
-            trends[uuid] = [m["cpu"] for row in samples if "cpu" in (m := json.loads(row[0]))][::-1]
+        )
+        trends = {}
+        for uuid, values in db.execute(
+            """SELECT r.uuid,(SELECT json_group_array(v) FROM
+            (SELECT json_extract(data,'$.cpu') v FROM samples WHERE router_id=r.id ORDER BY stamp DESC LIMIT 12))
+            FROM routers r WHERE ? IS NULL OR r.uuid=?""",
+            (scope, scope),
+        ):
+            trends[uuid] = [v for v in json.loads(values) if v is not None][::-1]
+        completed = (
+            []
+            if actor["role"] == "observer"
+            else [
+                dict(x)
+                for x in db.execute(
+                    """SELECT t.id,r.name,t.status,t.changed FROM tasks t JOIN routers r ON r.id=t.router_id
+            WHERE t.actor=? AND (? IS NULL OR r.uuid=?) AND t.changed>unixepoch()-300 AND t.status NOT IN ('running','queued','owner')
+            ORDER BY t.changed DESC LIMIT 10""",
+                    (actor["name"], scope, scope),
+                )
+            ]
+        )
         return {
+            "completed": completed,
+            "incidents": clusters,
             "latest": latest,
             "trends": trends,
             "alerts": [dict(r) for r in data],
