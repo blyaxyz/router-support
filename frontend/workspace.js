@@ -78,7 +78,7 @@ function clearDeviceURL() {
     history.replaceState(null, '', location.pathname + location.search);
 }
 function page(title, key) {
-  if (!byId('overview').hidden && !byId('table').hidden) inventoryScroll = window.scrollY;
+  if (!byId('overview').hidden) inventoryScroll = window.scrollY;
   clearDeviceURL();
   viewRevision++;
   refreshPage = null;
@@ -481,7 +481,7 @@ function drawGraph(panel, data, key, hours) {
     prev = row.stamp;
   }
   ctx.stroke();
-  const readout = node('p', 'Максимум · ' + max.toLocaleString('ru') + ' ' + metrics[key][1]);
+  const readout = node('p', 'Максимум · ' + metric({ metrics: { [key]: max } }, key));
   canvas.onpointermove = (event) => {
     const time = start + (event.offsetX / canvas.clientWidth) * hours * 3600;
     const r = values.reduce((a, b) => (Math.abs(a.stamp - time) < Math.abs(b.stamp - time) ? a : b));
@@ -494,177 +494,56 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
     tab = 'overview';
   let r = state.routers.find((row) => row.uuid === uuid);
   if (!r) return overview();
-  rememberDevice(uuid);
   const root = page(r.name, 'Устройства');
   deviceNavigation(root, r, tab);
-  const details = block(root, r.model + ' · ' + labels[r.status]);
-  const metadata = node('p');
-  const controls = node('div');
-  const diagnosticActions = node('div');
-  details.append(
-    metadata,
-    action('К карточке', () => {
-      overview();
-      byId('search').value = uuid;
-      byId('filter').value = '';
-      resetPage();
-      byId('routers').scrollIntoView();
-    }),
-    action('История', () => showHistory(r)),
-    action('Хронология', () => timelinePage(r)),
-    action('Быстрые действия', () => actionsPage(r)),
-    action('Обновить данные', loadRouters),
-    controls
-  );
-
-  const health = node('div', '', 'device-score');
-  health.hidden = tab !== 'overview';
-  details.append(health);
-  let controlState;
-  function syncControls() {
-    workspace.querySelector('h1').textContent = r.name;
-    details.querySelector('h3').textContent = r.model + ' · ' + labels[r.status];
-    metadata.textContent = [r.uuid, r.firmware, r.public_ip, r.mac_address, r.ip_isp]
-      .filter(Boolean)
-      .join(' · ');
-    healthBox(health, r);
-    hardwarePanel(health, r);
-    const session = state.sessions.get(uuid);
-    const online = r.status === 'online';
-    const signature = [r.status, session?.id, hasMine(), consentText(r)].join('/');
-    if (signature === controlState) return;
-    controlState = signature;
-    controls.replaceChildren();
+  const diagnosticActions = node('div', '', 'diagnostic-controls');
+  function syncDiagnostic() {
     diagnosticActions.replaceChildren();
     if (!operator()) return;
-    if (r.consent) controls.append(node('p', consentText(r)));
-    if (session?.external) {
-      controls.append(node('p', 'Устройство занято · ' + session.actor));
+    if (!ownSession(r) || r.status !== 'online') {
+      if (tab === 'diagnostics')
+        diagnosticActions.append(
+          node('p', 'Для новой проверки нужна активная поддержка и связь по SSH.')
+        );
       return;
     }
-    if (!session && r.consent && r.approved <= sec()) return;
-    if (session || (online && !hasMine())) {
-      const toggle = action(
-        session ? 'Завершить поддержку' : 'Начать поддержку',
-        async () => {
-          await finishOrStart(r, toggle);
-        },
-        ''
-      );
-      controls.append(toggle);
-    } else {
-      controls.append(
-        node(
-          'p',
-          online ? 'Завершите поддержку другого роутера.' : 'Устройство недоступно для поддержки.'
-        )
-      );
-    }
-    if (!online || !session) {
-      diagnosticActions.append(
-        node(
-          'p',
-          online
-            ? 'Для новой проверки начните поддержку.'
-            : 'Для проверки требуется связь с устройством.'
-        )
-      );
-      return;
-    }
-    controls.append(
-      action('LAN и Wi-Fi', () => networkPage(r)),
-      action('SSH', () => openTerminal(r)),
-      ...(session.web_url
-        ? [action('Web', () => window.open(session.web_url, '_blank', 'noopener'))]
-        : []),
-      action('Файлы', () => openTransfer(r))
-    );
     diagnosticActions.append(
-      action(
-        'Запустить диагностику',
-        async () => {
-          await api(`/api/routers/${uuid}/diagnostics`, 'POST');
-          if (root.isConnected) await devicePage(uuid);
-        },
-        ''
-      )
-    );
-  }
-  syncControls();
-  deviceDesk(details, r);
-  const panel = block(
-    root,
-    r.sample_at ? 'Метрики · ' + readableTime(r.sample_at) : 'Ожидаем данные от агента'
-  );
-  panel.hidden = !['overview', 'charts'].includes(tab);
-  const stats = node('div', '', 'stats');
-  for (const [key, [title]] of Object.entries(metrics)) {
-    const item = node('div');
-    item.append(node('small', title), node('strong', metric(r, key)));
-    stats.append(item);
-  }
-  panel.append(stats);
-  const fieldKey = choice(Object.entries(metrics).map(([k, [v]]) => [k, v]));
-  const period = choice([
-    [1, 'Час'],
-    [24, 'Сутки'],
-    [168, 'Неделя'],
-    [720, '30 дней'],
-  ]);
-  fieldKey.value = initialMetric;
-  const chart = node('div', '', 'chart');
-  panel.append(fieldKey, period, chart);
-  let sampleRequest = 0;
-  async function plot() {
-    const id = ++sampleRequest;
-    try {
-      const data = await api(
-        `/api/routers/${uuid}/metrics?hours=${period.value}&metric=${fieldKey.value}`
-      );
-      if (id === sampleRequest) drawGraph(chart, data, fieldKey.value, Number(period.value));
-    } catch (e) {
-      if (id === sampleRequest) chart.textContent = e.message;
-    }
-  }
-  period.onchange = fieldKey.onchange = plot;
-  plot();
-  refreshPage = () => {
-    const current = state.routers.find((item) => item.uuid === uuid);
-    if (!current) return overview(true);
-    r = current;
-    syncControls();
-    panel.querySelector('h3').textContent = r.sample_at
-      ? 'Метрики · ' + readableTime(r.sample_at)
-      : 'Ожидаем данные от агента';
-    Object.keys(metrics).forEach((key, i) => {
-      stats.children[i].lastChild.textContent = metric(current, key);
-    });
-    plot();
-  };
-  const diag = block(root, 'Диагностика');
-  diag.hidden = !['overview', 'diagnostics'].includes(tab);
-  diag.append(diagnosticActions);
-  const history = await api(`/api/routers/${uuid}/diagnostics`);
-  diagnosticSummary(diag, history);
-  for (const row of history) {
-    const entry = node('details');
-    entry.append(
-      node('summary', readableTime(row.stamp) + ' · ' + row.actor),
-      node('pre', row.report),
-      action('Скачать отчёт', () => {
-        const link = node('a');
-        link.href = URL.createObjectURL(new Blob([row.report], { type: 'text/plain' }));
-        link.download = 'diagnostics-' + row.stamp + '.txt';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      action('Запустить диагностику', async () => {
+        await api(`/api/routers/${uuid}/diagnostics`, 'POST');
+        if (root.isConnected) await devicePage(uuid, 'diagnostics');
       })
     );
-    diag.append(entry);
   }
-  if (operator()) details.append(action('Резервные копии', () => backupPage(uuid)));
-  if (admin()) {
+  if (tab === 'diagnostics') {
+    const diag = block(root, 'Диагностика');
+    diag.append(diagnosticActions);
+    refreshPage = () => {
+      r = state.routers.find((x) => x.uuid === uuid);
+      if (r) syncDiagnostic();
+    };
+    syncDiagnostic();
+    const history = await api(`/api/routers/${uuid}/diagnostics`);
+    if (!history.length) diag.append(node('p', 'Отчётов пока нет'));
+    diagnosticSummary(diag, history);
+    for (const row of history) {
+      const entry = node('details');
+      entry.append(
+        node('summary', readableTime(row.stamp) + ' · ' + row.actor),
+        node('pre', row.report),
+        action('Скачать отчёт', () => {
+          const link = node('a');
+          link.href = URL.createObjectURL(new Blob([row.report], { type: 'text/plain' }));
+          link.download = 'diagnostics-' + row.stamp + '.txt';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        })
+      );
+      diag.append(entry);
+    }
+    return;
+  }
+  if (tab === 'settings') {
     const controls = block(root, 'Политика устройства');
-    controls.hidden = tab !== 'settings';
     const lite = check(controls, 'Облегчённый мониторинг', r.lite);
     const consent = check(controls, 'Запрашивать согласие владельца', r.consent);
     controls.append(
@@ -672,16 +551,102 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
         'p',
         'Владелец выполняет router-support approve на роутере. После heartbeat доступ можно открыть в течение 10 минут.'
       ),
-      action('Сохранить', async () => {
-        await api(`/api/routers/${uuid}/policy`, 'PUT', {
-          lite: lite.checked,
-          consent: consent.checked,
-        });
-        await loadRouters();
-        await devicePage(uuid);
-      })
+      action(
+        'Сохранить',
+        async () => {
+          await api(`/api/routers/${uuid}/policy`, 'PUT', {
+            lite: lite.checked,
+            consent: consent.checked,
+          });
+          await loadRouters();
+          if (root.isConnected) await devicePage(uuid, 'settings');
+        },
+        ''
+      )
     );
+    return;
   }
+  const summary = tab === 'overview';
+  const columns = node('div', '', summary ? 'device-summary' : 'device-charts');
+  root.append(columns);
+  const main = node('div', '', 'device-main');
+  columns.append(main);
+  const stats = node('div', '', 'device-metrics');
+  const stamp = node('small', '', 'sample-stamp');
+  const panel = block(main);
+  const fields = node('div', '', 'graph-controls');
+  const fieldKey = choice(
+    Object.entries(metrics).map(([k, [v]]) => [k, v]),
+    initialMetric
+  );
+  const period = choice([
+    [1, 'Час'],
+    [24, 'Сутки'],
+    [168, 'Неделя'],
+    [720, '30 дней'],
+  ]);
+  fieldKey.setAttribute('aria-label', 'Показатель');
+  period.setAttribute('aria-label', 'Период графика');
+  fields.append(node('h3', 'Динамика'), fieldKey, period);
+  const chart = node('div', '', 'chart');
+  panel.append(fields, chart);
+  if (summary) main.prepend(stamp, stats);
+  else main.append(stamp, stats);
+  const rail = node('div', '', 'device-rail');
+  const health = block(rail, 'Состояние');
+  const score = node('div', '', 'device-score');
+  health.append(score, diagnosticActions);
+  if (summary) {
+    columns.append(rail);
+    deviceDesk(rail, r);
+  }
+  const keys = summary ? ['cpu', 'ram', 'uptime', 'wifi', 'ping', 'loss'] : Object.keys(metrics);
+  const tiles = keys.map((key) => {
+    const button = action(
+      '',
+      () => {
+        fieldKey.value = key;
+        return plot();
+      },
+      'device-tile'
+    );
+    button.append(node('small', key === 'uptime' ? 'Время работы' : metrics[key][0]), node('strong'));
+    stats.append(button);
+    return button;
+  });
+  let sampleRequest = 0;
+  async function plot() {
+    const id = ++sampleRequest;
+    tiles.forEach((b, i) => b.setAttribute('aria-pressed', String(keys[i] === fieldKey.value)));
+    try {
+      const data = await api(
+        `/api/routers/${uuid}/metrics?hours=${period.value}&metric=${fieldKey.value}`
+      );
+      if (id === sampleRequest && root.isConnected)
+        drawGraph(chart, data, fieldKey.value, Number(period.value));
+    } catch (error) {
+      if (id === sampleRequest) chart.textContent = error.message;
+    }
+  }
+  period.onchange = fieldKey.onchange = plot;
+  refreshPage = () => {
+    r = state.routers.find((item) => item.uuid === uuid);
+    if (!r) return overview(true);
+    if (summary) {
+      healthBox(score, r);
+      syncDiagnostic();
+    }
+    stamp.textContent = r.sample_at
+      ? (stale(r) ? 'Архив · ' : 'Измерено · ') + readableTime(r.sample_at)
+      : 'Ожидаем данные от агента';
+    stamp.classList.toggle('stale', stale(r));
+    tiles.forEach((b, i) => {
+      b.lastChild.textContent = metric(r, keys[i]);
+      b.lastChild.className = readingClass(r, keys[i]);
+    });
+    return plot();
+  };
+  await refreshPage();
 }
 
 async function backupPage(uuid = state.routers[0]?.uuid) {
@@ -698,10 +663,7 @@ async function backupPage(uuid = state.routers[0]?.uuid) {
     uuid
   );
   select.onchange = () => backupPage(select.value);
-  panel.append(
-    select,
-    action('К устройству', () => devicePage(uuid))
-  );
+  panel.append(select);
   const isActive = () =>
     state.sessions.has(uuid) &&
     state.routers.some((router) => router.uuid === uuid && router.status === 'online');

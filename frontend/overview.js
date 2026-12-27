@@ -68,22 +68,6 @@ function renderCardFacts(card, r) {
     readings.append(item);
   }
 }
-function hardwarePanel(container, r) {
-  const h = r.hardware || {};
-  const grid = node('dl', '', 'hardware-grid');
-  for (const [label, value] of [
-    ['Процессор', h.cpu],
-    ['Система на кристалле', h.soc],
-    ['Логических CPU', h.logical],
-    ['Архитектура ядра', h.arch],
-    ['Пакеты OpenWrt', h.packages],
-  ]) {
-    const pair = node('div');
-    pair.append(node('dt', label), node('dd', value || 'Нет данных'));
-    grid.append(pair);
-  }
-  container.append(grid);
-}
 function initOverview() {
   initInventory();
   const menu = document.querySelector('.connection-token');
@@ -318,7 +302,7 @@ const sheetNotes = byId('sheet-notes');
 const savingNotes = new Set();
 const sheetRouter = () => state.routers.find((r) => r.uuid === deviceSheet.dataset.uuid);
 const sheetTrigger = () =>
-  Array.from(byId('overview').querySelectorAll('.device-extra')).find(
+  Array.from((workspace.hidden ? byId('overview') : workspace).querySelectorAll('.device-extra')).find(
     (b) => b.dataset.uuid === deviceSheet.dataset.uuid
   );
 function noteFlag(button, r) {

@@ -618,17 +618,34 @@ const { chromium } = require('playwright-core'),
       assert.equal(await page.locator('#inventory-size').inputValue(), '10');
       await click('Office East');
       await page.waitForSelector('canvas');
-      const period = page.locator('#workspace select').nth(1);
+      const device = page.locator('.device-layout');
+      const sections = device.locator('.device-nav');
+      const section = (name) => sections.getByRole('button', { name, exact: true }).click();
+      const more = async (name) => {
+        await sections.locator('summary').click();
+        await section(name);
+      };
+      const period = device.getByLabel('Период графика');
+      assert.equal(await sections.locator('[aria-current=page]').innerText(), 'Обзор');
+      assert(await sections.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      await device.locator('.device-extra').click();
+      assert.equal(await page.locator('#sheet-name').innerText(), r.name);
+      await page.keyboard.press('Escape');
+      await device.locator('.device-tile').filter({ hasText: 'RAM' }).click();
+      assert.equal(await device.getByLabel('Показатель', { exact: true }).inputValue(), 'ram');
+      assert.equal(await page.locator('#on-duty').isVisible(), false);
       await period.selectOption('168');
       async function check(online, session) {
         active = session;
         r.status = online ? 'online' : 'offline';
         await page.evaluate(async () => await loadRouters());
         const area = page.locator('#workspace');
+        assert((await area.locator('.device-caption').innerText()).includes(r.model));
         assert.equal(
-          await area.locator('h3').first().textContent(),
-          r.model + ' · ' + (online ? 'Онлайн' : 'Офлайн')
+          await area.locator('.device-heading .status').innerText(),
+          online ? 'Онлайн' : 'Офлайн'
         );
+        assert.equal(await device.getByLabel('Показатель', { exact: true }).inputValue(), 'ram');
         for (const name of [
           'SSH',
           'Файлы',
@@ -656,21 +673,42 @@ const { chromium } = require('playwright-core'),
       await check(true, true);
       await check(false, false);
       await check(true, true);
-      await click('LAN и Wi-Fi');
+      await section('LAN и Wi-Fi');
       await page.getByText('Television', { exact: true }).waitFor();
+      await device.getByLabel('Поиск по IP, MAC или имени').fill('other');
+      await device.getByText('Нет совпадений').waitFor();
+      await device.getByLabel('Поиск по IP, MAC или имени').fill('192.168');
+      await device.locator('.station summary').click();
+      assert(await device.locator('.station dl').isVisible());
+      await device.getByRole('button', { name: 'Wi-Fi', exact: true }).click();
       await page.getByText('87%', { exact: true }).waitFor();
-      await click('← К устройству');
-      await click('Быстрые действия');
+      assert(await device.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      assert(page.url().endsWith('/wifi'));
+      active = false;
+      await page.evaluate(async () => await loadRouters());
+      await device.getByText('Локальная сеть и Wi-Fi', { exact: true }).waitFor();
+      active = true;
+      await page.evaluate(async () => await loadRouters());
+      await page.getByText('87%', { exact: true }).waitFor();
+      await section('Действия');
       active = false;
       await page.evaluate(async () => await loadRouters());
       await page.getByText('Восстановить SSH', { exact: true }).waitFor();
       assert.equal(await page.getByText('Перезагрузить роутер', { exact: true }).count(), 0);
       active = true;
       await page.evaluate(async () => await loadRouters());
+      await device.getByText('Wi-Fi · каналы, SSID и пароль', { exact: true }).click();
       await click('Выбрать канал Wi-Fi');
       await page.getByText('Сменить канал', { exact: true }).waitFor();
-      await click('← К устройству');
-      await click('Хронология');
+      await section('Графики');
+      await device.locator('canvas').waitFor();
+      await section('Интернет');
+      await device.getByText('Нет данных о подключении').waitFor();
+      await more('Настройки');
+      await device.getByText('Политика устройства').waitFor();
+      await more('Диагностика');
+      await device.getByText('Запустить диагностику').waitFor();
+      await more('Хронология');
       await page.locator('.op-event').waitFor();
       await click('Клиенты');
       await page.locator('.customer-row').first().getByText('Карточка', { exact: true }).click();

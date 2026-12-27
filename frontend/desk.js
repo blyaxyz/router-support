@@ -327,59 +327,65 @@ function clientDevices(c) {
     );
   dialog.showModal();
 }
-function deviceDesk(box, r) {
-  const line = node('div', '', 'desk-row');
-  box.append(line);
+function deviceDesk(rail, r) {
+  const box = block(rail, 'Доступность SSH');
+  const stats = node('div', '', 'uptime-list');
+  box.append(stats);
   const c = customerFor(r);
   if (c) {
-    line.append(
-      action(c.name, () => clientDevices(c)),
-      node(
-        'span',
-        [c.contact, c.address, c.until_date && 'До ' + c.until_date].filter(Boolean).join(' · ')
-      ),
+    const customer = block(rail, 'Клиент');
+    customer.append(action(c.name, () => clientDevices(c), 'quiet-action'));
+    if (c.contact)
+      customer.append(
+        action(c.contact, () => navigator.clipboard.writeText(c.contact), 'quiet-action')
+      );
+    customer.append(
+      node('p', [c.address, c.until_date && 'До ' + c.until_date].filter(Boolean).join(' · ')),
       action('Обращения', () =>
         clientCases(
           c,
-          state.routers.filter((d) => d.client_id === c.id)
+          state.routers.filter((x) => x.client_id === c.id)
         )
       )
     );
   }
-  if (admin()) line.append(action('События', () => openJournal(r.uuid)));
-  if (r.notes)
-    line.append(
-      node('span', r.notes),
-      action(pinned.has(r.uuid) ? 'Открепить' : 'Закрепить заметку', () => {
-        pinned.has(r.uuid) ? pinned.delete(r.uuid) : pinned.add(r.uuid);
-        storePref('pins', [...pinned]);
-        devicePage(r.uuid);
-      })
-    );
-  for (const [label, value] of [
-    ['IP', r.public_ip],
-    ['MAC', r.mac_address],
-    ['UUID', r.uuid],
-    ['Телефон', c?.contact],
-  ])
-    if (value) line.append(action('Копировать ' + label, () => navigator.clipboard.writeText(value)));
-
+  const note = block(rail, 'Заметки');
+  note.classList.add('device-note');
+  const text = node('p');
+  const pin = action('', () => {
+    pinned.has(r.uuid) ? pinned.delete(r.uuid) : pinned.add(r.uuid);
+    storePref('pins', [...pinned]);
+    updateNote();
+  });
+  function updateNote() {
+    const current = state.routers.find((x) => x.uuid === r.uuid);
+    note.hidden = !current?.notes;
+    text.textContent = current?.notes || '';
+    pin.textContent = pinned.has(r.uuid) ? 'Открепить' : 'Закрепить заметку';
+  }
+  note.append(text, pin);
+  note.update = updateNote;
+  updateNote();
   if (admin()) {
     const muted = desk.muted?.[r.uuid] > sec();
-    line.append(
-      action(muted ? 'Завершить техработы' : 'Техработы · 1 ч', async () => {
-        await api(`/api/routers/${r.uuid}/maintenance?minutes=` + (muted ? 0 : 60), 'POST');
-        await loadRouters();
-        await devicePage(r.uuid);
-      })
+    rail.append(
+      action(
+        muted ? 'Завершить техработы' : 'Техработы · 1 ч',
+        async () => {
+          await api(`/api/routers/${r.uuid}/maintenance?minutes=` + (muted ? 0 : 60), 'POST');
+          await loadRouters();
+          if (rail.isConnected) await devicePage(r.uuid);
+        },
+        'quiet-action'
+      )
     );
   }
-  const stats = node('div', '', 'desk-row');
-  box.append(stats);
   api(`/api/routers/${r.uuid}/reliability`)
     .then((data) => {
-      if (!data.periods) return;
-      stats.append(node('small', 'Онлайн с SSH за наблюдаемый период'));
+      if (!data.periods?.length) {
+        stats.append(node('small', 'Нет наблюдений'));
+        return;
+      }
       for (const p of data.periods) {
         const span = node(
           'strong',

@@ -219,6 +219,7 @@ function render() {
   renderDesk();
   const filtered = selectRouters();
   syncDeviceSheet();
+  workspace.querySelector('.device-layout')?.syncDevice();
   const cards = document.createDocumentFragment();
   let group = '';
   for (const router of elements.routers.hidden?[]:filtered) {
