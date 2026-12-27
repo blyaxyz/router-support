@@ -162,7 +162,11 @@ const { chromium } = require('playwright-core'),
           if (route.request().method() === 'POST') {
             const data = route.request().postDataJSON();
             savedCustomers.push(data);
-            json = { id: data.id || 14 };
+            json = { id: data.id || customers.length + 1 };
+            const { routers, expected_routers, ...fields } = data;
+            const current = customers.find((c) => c.id === json.id);
+            if (current) Object.assign(current, fields);
+            else customers.push({ ...fields, ...json });
             if (data.routers) r.client_id = data.routers.includes(r.uuid) ? json.id : null;
           } else json = customers;
         }
@@ -447,6 +451,15 @@ const { chromium } = require('playwright-core'),
       assert.match(await sheet.locator('#sheet-hardware').innerText(), /1004Kc/);
       assert.match(await sheet.locator('#sheet-hardware').innerText(), /mipsel_24kc/);
       assert(await sheet.locator('.sheet-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      await sheet.getByText('Привязать клиента').click();
+      const chooser = page.getByRole('dialog', { name: 'Выбор клиента' });
+      await chooser.getByText('Новый клиент').click();
+      const newClient = page.locator('.client-editor[open]');
+      assert.equal(await newClient.locator('.customer-chips button').count(), 1);
+      await newClient.locator('[name=name]').fill('Клиент 1');
+      assert.match(await newClient.locator('.client-warning').innerText(), /совпадение/);
+      await newClient.getByText('Закрыть').click();
+      assert.equal(savedCustomers.length, 0);
       await notes.fill('Тестовый черновик');
       await notes.evaluate((el) => el.setSelectionRange(2, 5));
       await page.evaluate(async () => await loadRouters());
@@ -590,7 +603,22 @@ const { chromium } = require('playwright-core'),
       const saved = page.locator('.customer-row.saved');
       await saved.waitFor();
       assert.equal(savedCustomers[0].name, 'Магазин');
-      await saved.locator('.customer-edit').click();
+      await page.locator('.customer-modes [data-mode=empty]').click();
+      await page.getByLabel('Поиск клиентов').fill('Магазин');
+      await page.locator('.link-router').click();
+      assert(
+        await editor.locator('.customer-picker input').evaluate((el) => el === document.activeElement)
+      );
+      await editor.getByText('Закрыть').click();
+      await page.locator('.customer-modes [data-mode=free]').click();
+      await page.getByLabel('Поиск свободных роутеров').fill('office');
+      await page.locator('.customer-row').getByText('Привязать').click();
+      await chooser.getByLabel('Найти клиента').fill('магазин');
+      await chooser.locator('.client-results button').click();
+      assert.equal(await editor.locator('.customer-chips button').count(), 1);
+      await editor.locator('.customer-chips button').click();
+      assert.equal(await editor.locator('.customer-chips button').count(), 0);
+      await editor.locator('[name=notes]').fill('Вход со двора');
       await editor.locator('[name=contact]').fill('contact');
       const picker = editor.locator('.customer-picker input');
       await picker.fill('office');
@@ -601,6 +629,8 @@ const { chromium } = require('playwright-core'),
       await editor.getByText('Сохранить', { exact: true }).click();
       await editor.waitFor({ state: 'hidden' });
       assert.deepEqual(savedCustomers[1].routers, [r.uuid]);
+      assert.deepEqual(savedCustomers[1].expected_routers, []);
+      assert.equal(savedCustomers[1].notes, 'Вход со двора');
       const clientSearch = page.getByLabel('Поиск клиентов');
       await clientSearch.fill('office');
       assert.equal(await page.locator('.customer-row').count(), 1);

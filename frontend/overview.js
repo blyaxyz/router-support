@@ -382,6 +382,26 @@ function syncDeviceSheet() {
   }
   byId('sheet-name').textContent = r.name;
   byId('sheet-subtitle').textContent = [customerFor(r)?.name, r.model].filter(Boolean).join(' · ');
+  const customer = byId('sheet-client');
+  customer.hidden = !canCustomers();
+  if (!customer.hidden) {
+    const client = customerFor(r);
+    const line = node('div', '', 'sheet-row');
+    line.append(node('h3', client?.name || 'Клиент не указан'));
+    const saved = () => syncDeviceSheet();
+    if (client) line.append(action('Изменить', () => clientEditor(client, saved)));
+    else if (!r.client_id)
+      line.append(
+        action('Привязать клиента', async () => {
+          const clients = await api('/api/clients');
+          if (deviceSheet.open && sheetRouter()?.uuid === r.uuid) linkCustomer(r, clients, saved);
+        })
+      );
+    else line.append(node('small', 'Данные недоступны'));
+    customer.replaceChildren(line);
+    if (client)
+      customer.append(node('small', [client.contact, client.address].filter(Boolean).join(' · ')));
+  }
   const status = deviceSheet.querySelector('.status');
   status.className = 'status ' + r.status;
   status.textContent = labels[r.status];

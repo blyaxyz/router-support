@@ -589,6 +589,7 @@ async function customerPage(c) {
   }
   summary.append(tiles, node('p', c.notes || ''));
   const routers = block(root, 'Роутеры · ' + devices.length);
+  routers.append(action('Привязать роутер', () => clientEditor(c, customerPage, null, true)));
   for (const r of devices)
     routers.append(
       action(r.name + ' · ' + labels[r.status], () => devicePage(r.uuid)),

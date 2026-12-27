@@ -13,8 +13,7 @@ from backend.services.releases import supports_rollout
 router = APIRouter(prefix="/api", dependencies=[Depends(require_engineer)])
 
 
-class Customer(BaseModel):
-    id: int | None = None
+class CustomerFields(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     contact: str = Field(default="", max_length=256)
     address: str = Field(default="", max_length=512)
@@ -28,7 +27,6 @@ class Customer(BaseModel):
     priority: Literal["", "normal", "high", "urgent"] = ""
     reminder: str = Field(default="", pattern=r"^(?:|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
     instructions: str = Field(default="", max_length=3000)
-    routers: list[UUID] = Field(default_factory=list, max_length=1000)
 
     @field_validator("reminder")
     @classmethod
@@ -47,6 +45,12 @@ class Customer(BaseModel):
         return value.strip()
 
 
+class Customer(CustomerFields):
+    id: int | None = None
+    routers: list[UUID] = Field(default_factory=list, max_length=1000)
+    expected_routers: list[UUID] | None = Field(default=None, max_length=1000)
+
+
 @router.get("/clients")
 def customers(request: Request):
     with request.app.state.database.connect() as db:
@@ -55,7 +59,7 @@ def customers(request: Request):
 
 @router.post("/clients")
 def save_customer(data: Customer, request: Request):
-    fields = data.model_dump(exclude={"id", "routers"})
+    fields = data.model_dump(include=set(CustomerFields.model_fields))
     with request.app.state.database.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if data.id is None:
@@ -77,6 +81,16 @@ def save_customer(data: Customer, request: Request):
             ).rowcount:
                 raise HTTPException(404, "Клиент удалён")
             if "routers" in data.model_fields_set:
+                if data.expected_routers is not None:
+                    assigned = db.execute(
+                        """SELECT r.uuid FROM equipment e JOIN routers r ON r.id=e.router_id
+                           WHERE e.client_id=?""",
+                        (cid,),
+                    )
+                    if {row[0] for row in assigned} != {str(u) for u in data.expected_routers}:
+                        raise HTTPException(
+                            409, "Список роутеров изменился. Обновите данные и откройте клиента заново."
+                        )
                 db.execute("UPDATE equipment SET client_id=NULL WHERE client_id=?", (cid,))
         for uuid in data.routers:
             if not db.execute(

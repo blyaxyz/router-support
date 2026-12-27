@@ -16,7 +16,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from backend.api.fleet import Customer
+from backend.api.fleet import CustomerFields
 from backend.auth import require_engineer
 from backend.services.actions import CHECKS, GUARDED, script
 from backend.services.maintenance import remote, snapshot
@@ -972,9 +972,7 @@ class ImportBatch(BaseModel):
 
 @router.post("/client-import")
 def client_import(request: Request, data: ImportBatch):
-    fields = list(Customer.model_fields)
-    fields.remove("id")
-    fields.remove("routers")
+    fields = list(CustomerFields.model_fields)
     reader = csv.DictReader(
         io.StringIO(data.content.lstrip("\ufeff")),
         delimiter=";" if ";" in data.content.split("\n")[0] else ",",
@@ -998,7 +996,7 @@ def client_import(request: Request, data: ImportBatch):
                 for key, value in row.items():
                     if value and re.match(r"^'\s*[=+@-]", value):
                         row[key] = value[1:]
-                obj = Customer.model_validate(row)
+                obj = CustomerFields.model_validate(row)
                 key = identity((obj.name, obj.contact, obj.address))
                 if key in known:
                     skipped += 1

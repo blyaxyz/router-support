@@ -611,7 +611,11 @@ def test_quick_customer_form_and_device_assignment(site):
     assert save(id=cid, name="Магазин", contact="Новый контакт").is_success
     assert all(r["client_id"] == cid for r in client.get("/api/routers", headers=ADMIN).json())
     assert save(name="Другой", routers=[UUID]).status_code == 409
-    assert save(id=cid, name="Магазин", routers=[]).is_success
+    conflict = save(id=cid, name="Старые данные", expected_routers=[UUID], routers=[])
+    assert conflict.status_code == 409
+    assert client.get("/api/clients", headers=ADMIN).json()[0]["name"] == "Магазин"
+    assert all(r["client_id"] == cid for r in client.get("/api/routers", headers=ADMIN).json())
+    assert save(id=cid, name="Магазин", expected_routers=[SECOND_UUID, UUID], routers=[]).is_success
     assert all(r["client_id"] is None for r in client.get("/api/routers", headers=ADMIN).json())
 
 

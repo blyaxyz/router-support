@@ -763,6 +763,57 @@ function pageLinks(nav, pageNumber, pages, navigate) {
   }
 }
 
+function matchesClient(client, query) {
+  const digits = query.replace(/\D/g, '');
+  return (
+    Object.values(client).join(' ').toLowerCase().includes(query) ||
+    (digits.length >= 4 &&
+      /^[+()\d .-]+$/.test(query) &&
+      [client.contact, client.contacts].some((value) => value?.replace(/\D/g, '').includes(digits)))
+  );
+}
+function routerCaption(r) {
+  return [r.model, r.public_ip, r.mac_address || r.uuid.slice(-8)].filter(Boolean).join(' · ');
+}
+function linkCustomer(router, clients, saved) {
+  const dialog = node('dialog', '', 'detail customer-dialog');
+  dialog.setAttribute('aria-label', 'Выбор клиента');
+  const body = node('div', '', 'customer-body');
+  function open(client) {
+    dialog.close();
+    clientEditor(client, saved, router);
+  }
+  const search = field(body, 'Найти клиента', '', 'search');
+  search.placeholder = 'Имя, телефон или адрес';
+  const results = node('div', '', 'customer-options client-results');
+  const footer = node('div', '', 'customer-footer');
+  footer.append(
+    action('Закрыть', () => dialog.close()),
+    action('Новый клиент', () => open({}), '')
+  );
+  body.append(results);
+  dialog.append(node('h2', 'Привязать · ' + router.name), body, footer);
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  function show(limit = 30) {
+    const query = search.value.trim().toLowerCase();
+    const matches = clients.filter((c) => matchesClient(c, query));
+    results.replaceChildren();
+    for (const c of matches.slice(0, limit)) {
+      const button = action(c.name, () => open(c));
+      button.append(node('small', [c.contact, c.address].filter(Boolean).join(' · ')));
+      results.append(button);
+    }
+    if (!matches.length) results.append(node('small', 'Совпадений нет. Можно создать клиента.'));
+    if (matches.length > limit) results.append(action('Показать ещё', () => show(limit + 30)));
+  }
+  search.oninput = () => {
+    show();
+    results.scrollTop = 0;
+  };
+  show();
+  dialog.showModal();
+}
 async function clientsPage() {
   const root = page('Клиенты', 'Клиенты');
   const panel = block(root);
@@ -770,7 +821,7 @@ async function clientsPage() {
   const tools = node('div', '', 'customer-tools');
   const search = node('input');
   search.type = 'search';
-  search.placeholder = 'Имя, контакт, адрес, роутер';
+  search.placeholder = 'Имя, телефон, адрес или роутер';
   search.setAttribute('aria-label', 'Поиск клиентов');
   const add = action('Добавить клиента', () => clientEditor({}, saved), '');
   add.disabled = true;
@@ -780,9 +831,37 @@ async function clientsPage() {
   const info = node('span', '', 'session-info');
   const nav = node('div', '', 'session-nav');
   footer.append(info, nav);
-  panel.append(tools, list, footer);
+  const modes = node('div', '', 'customer-modes');
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', 'Списки клиентов и роутеров');
+  let mode = 'all';
+  const utilities = node('div', '', 'customer-utilities');
+  panel.append(tools, modes, list, footer, utilities);
   const clients = await api('/api/clients');
-  customerUtilities(panel, clients);
+  if (!root.isConnected) return;
+  customerMap = new Map(clients.map((c) => [c.id, c]));
+  function refreshUtilities() {
+    utilities.replaceChildren();
+    customerUtilities(utilities, clients);
+  }
+  refreshUtilities();
+  for (const [id, label] of [
+    ['all', 'Все клиенты'],
+    ['empty', 'Без роутера'],
+    ['free', 'Роутеры без клиента'],
+  ]) {
+    const b = action(label, () => {
+      if (mode === id) return;
+      mode = id;
+      search.value = '';
+      number = 1;
+      renderClients();
+      list.scrollTop = 0;
+    });
+    b.dataset.mode = id;
+    b.dataset.label = label;
+    modes.append(b);
+  }
   add.disabled = false;
   let number = 1;
   const size = matchMedia('(max-width:600px)').matches ? 5 : 10;
@@ -790,6 +869,11 @@ async function clientsPage() {
     const index = clients.findIndex((c) => c.id === client.id);
     if (index < 0) clients.push(client);
     else clients[index] = client;
+    if (mode === 'free' || (mode === 'empty' && state.routers.some((r) => r.client_id === client.id))) {
+      mode = 'all';
+      search.value = '';
+    }
+    refreshUtilities();
     renderClients(client.id);
   }
   function renderClients(focus) {
@@ -801,17 +885,28 @@ async function clientsPage() {
     }
     const query = search.value.trim().toLowerCase();
     clients.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true }));
-    const matches = clients.filter(
-      (c) =>
-        !query ||
-        [
-          ...Object.values(c),
-          ...(devices.get(c.id) || []).flatMap((r) => [r.name, r.public_ip, r.mac_address, r.uuid]),
-        ]
-          .join(' ')
-          .toLowerCase()
-          .includes(query)
-    );
+    const free = state.routers.filter((r) => !r.client_id);
+    const counts = {
+      all: clients.length,
+      empty: clients.filter((c) => !devices.has(c.id)).length,
+      free: free.length,
+    };
+    for (const b of modes.children) {
+      b.setAttribute('aria-pressed', String(mode === b.dataset.mode));
+      b.textContent = b.dataset.label + ' · ' + counts[b.dataset.mode];
+    }
+    const unassigned = mode === 'free';
+    search.placeholder = unassigned
+      ? 'Имя роутера, модель, IP, MAC или UUID'
+      : 'Имя, телефон, адрес или роутер';
+    search.setAttribute('aria-label', unassigned ? 'Поиск свободных роутеров' : 'Поиск клиентов');
+    const matches = unassigned
+      ? free.filter((r) => matchesRouter(r, query)).sort((a, b) => collator.compare(a.name, b.name))
+      : clients.filter(
+          (c) =>
+            (mode !== 'empty' || !devices.has(c.id)) &&
+            (matchesClient(c, query) || devices.get(c.id)?.some((r) => matchesRouter(r, query)))
+        );
     if (focus) {
       const index = matches.findIndex((c) => c.id === focus);
       if (index < 0) {
@@ -827,6 +922,21 @@ async function clientsPage() {
     list.replaceChildren();
     for (const client of visible) {
       const row = node('div', '', 'customer-row');
+      if (unassigned) {
+        const router = client;
+        const identity = node('div', '', 'free-router');
+        identity.append(
+          action(router.name, () => devicePage(router.uuid), 'quiet-action'),
+          node('small', routerCaption(router))
+        );
+        row.append(
+          identity,
+          node('span', labels[router.status], 'status ' + router.status),
+          action('Привязать', () => linkCustomer(router, clients, saved))
+        );
+        list.append(row);
+        continue;
+      }
       row.classList.toggle('saved', client.id === focus);
       const edit = action('', () => clientEditor(client, saved), 'customer-edit');
       const identity = node('span');
@@ -855,16 +965,31 @@ async function clientsPage() {
       );
       if (assigned.length)
         tools.append(action('Роутеры · ' + assigned.length, () => clientDevices(client)));
+      else
+        tools.append(
+          action('Привязать', () => clientEditor(client, saved, null, true), 'secondary link-router')
+        );
       row.append(edit, tools);
       list.append(row);
     }
     if (!matches.length)
       list.append(
-        node('p', query ? 'Нет совпадений' : 'Добавьте первого клиента. Достаточно указать имя.')
+        node(
+          'p',
+          query
+            ? 'Нет совпадений'
+            : unassigned
+              ? 'Нет свободных роутеров'
+              : mode === 'empty'
+                ? 'Нет клиентов без роутера'
+                : 'Добавьте первого клиента. Достаточно указать имя.'
+        )
       );
     info.textContent = matches.length
       ? start + 1 + '–' + (start + visible.length) + ' из ' + matches.length
-      : 'Клиентов · 0';
+      : unassigned
+        ? 'Роутеров · 0'
+        : 'Клиентов · 0';
     pageLinks(nav, number, pages, (n) => {
       number = n;
       renderClients();
@@ -876,6 +1001,12 @@ async function clientsPage() {
     number = 1;
     renderClients();
     list.scrollTop = 0;
+  };
+  refreshPage = () => {
+    if (desk.failed) return;
+    clients.splice(0, clients.length, ...customerMap.values());
+    refreshUtilities();
+    renderClients();
   };
   renderClients();
 }
@@ -917,30 +1048,50 @@ function customerDialog(title, submitLabel, onSave) {
   return { dialog, body };
 }
 
-function clientEditor(client, saved) {
+function clientEditor(client, saved, router = null, focusRouters = false) {
   const inputs = {};
   const available = state.routers.filter((r) => !r.client_id || r.client_id === client.id);
   const selected = new Set(
     available.filter((r) => client.id && r.client_id === client.id).map((r) => r.uuid)
   );
-  let changed = false;
+  const original = [...selected];
+  if (router) {
+    const index = available.findIndex((r) => r.uuid === router.uuid);
+    if (index < 0) throw new Error('Роутер уже занят или удалён. Обновите список.');
+    available.unshift(...available.splice(index, 1));
+    selected.add(router.uuid);
+  }
   const { dialog, body } = customerDialog(
-    client.id ? 'Изменить клиента' : 'Новый клиент',
+    client.id ? 'Изменить · ' + client.name : 'Новый клиент',
     client.id ? 'Сохранить' : 'Добавить',
     async () => {
       const values = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value.trim()]));
       if (!values.name) throw new Error('Укажите имя клиента.');
       const data = { ...values, id: client.id };
-      if (changed) data.routers = [...selected];
+      if (client.id) {
+        for (const key of Object.keys(inputs)) {
+          if (key !== 'name' && values[key] === (client[key] || '')) delete data[key];
+        }
+      }
+      const changed = selected.size !== original.length || original.some((id) => !selected.has(id));
+      if (changed) {
+        data.routers = [...selected];
+        if (client.id) data.expected_routers = original;
+      }
       const { id } = await api('/api/clients', 'POST', data);
-      if (changed) await loadRouters();
       customerMap.set(id, { ...values, id });
-      saved({ ...values, id });
+      if (changed) await loadRouters();
+      else refreshWorkspace();
+      saved(customerMap.get(id) || { ...values, id });
       return true;
     }
   );
+  dialog.classList.add('client-editor');
+  dialog.classList.toggle('assigning', focusRouters || Boolean(router));
   const primary = node('div', '', 'customer-fields');
-  body.append(primary);
+  const details = node('div', '', 'client-main');
+  details.append(primary);
+  body.append(details);
   function input(parent, key, label, max, type = 'text') {
     const control = field(parent, label, client[key] || '', type);
     control.name = key;
@@ -950,40 +1101,63 @@ function clientEditor(client, saved) {
   }
   const name = input(primary, 'name', 'Имя или организация *', 128);
   name.required = true;
-  name.autofocus = true;
+  name.autofocus = !focusRouters && !router;
   name.placeholder = 'Фамилия или название';
   input(primary, 'contact', 'Контакт', 256).placeholder = 'Телефон, почта или мессенджер';
-  input(body, 'address', 'Адрес', 512).placeholder = 'Город, улица, дом';
+  input(details, 'address', 'Адрес', 512).placeholder = 'Город, улица, дом';
+  input(details, 'notes', 'Заметки', 2000, 'textarea').rows = 2;
+  inputs.notes.placeholder = 'Особенности подключения, пожелания клиента';
+  const warning = node('small', '', 'client-warning');
+  warning.setAttribute('role', 'status');
+  details.append(warning);
+  function duplicate() {
+    const match = [...customerMap.values()].find(
+      (c) =>
+        c.id !== client.id &&
+        ((name.value.trim() && c.name.toLowerCase() === name.value.trim().toLowerCase()) ||
+          (inputs.contact.value.trim() &&
+            c.contact?.toLowerCase() === inputs.contact.value.trim().toLowerCase()))
+    );
+    warning.textContent = match
+      ? 'Проверьте совпадение · ' +
+        [match.name, match.contact, match.address].filter(Boolean).join(' · ')
+      : '';
+  }
+  name.oninput = inputs.contact.oninput = duplicate;
   const picker = node('div', '', 'customer-picker');
   const chips = node('div', '', 'customer-chips');
-  const search = field(picker, 'Роутеры', '', 'search');
+  const count = node('strong');
+  count.setAttribute('role', 'status');
+  picker.append(count, chips);
+  const search = field(picker, 'Добавить роутер', '', 'search');
+  search.autofocus = focusRouters;
+  search.autocomplete = 'off';
   search.placeholder = available.length ? 'Найти по имени, IP, MAC или UUID' : 'Нет свободных роутеров';
   search.disabled = !available.length;
   const options = node('div', '', 'customer-options');
-  picker.append(chips, options);
+  picker.append(options);
   body.append(picker);
-  function choose(show = false) {
-    options.hidden = !show;
+  function choose(limit = 30) {
+    count.textContent = 'Выбрано роутеров · ' + selected.size;
     const term = search.value.trim().toLowerCase();
     options.replaceChildren();
     chips.replaceChildren();
     for (const router of available) {
       const assigned = selected.has(router.uuid);
       const description = [router.name, router.public_ip, router.mac_address, router.uuid].join(' ');
-      if (!assigned && (!show || !description.toLowerCase().includes(term))) continue;
-      if (!assigned && options.childElementCount >= 30) {
-        if (options.childElementCount === 30)
-          options.append(node('small', 'Уточните поиск, чтобы увидеть остальные роутеры.'));
+      if (!assigned && !matchesRouter(router, term)) continue;
+      if (!assigned && options.childElementCount >= limit) {
+        if (options.childElementCount === limit)
+          options.append(action('Показать ещё', () => choose(limit + 30)));
         continue;
       }
       const button = action(
         assigned ? router.name + ' ×' : router.name,
         () => {
-          changed = true;
           if (assigned) selected.delete(router.uuid);
           else selected.add(router.uuid);
           search.value = '';
-          choose();
+          choose(limit);
           search.focus();
         },
         'secondary'
@@ -994,37 +1168,31 @@ function clientEditor(client, saved) {
         button.setAttribute('aria-label', 'Отвязать ' + router.name);
         chips.append(button);
       } else {
-        button.append(
-          node(
-            'small',
-            [router.public_ip, router.mac_address || router.uuid.slice(-8)].filter(Boolean).join(' · ')
-          )
-        );
+        button.append(node('small', [labels[router.status], routerCaption(router)].join(' · ')));
         options.append(button);
       }
     }
     if (!options.childElementCount)
       options.append(node('small', term ? 'Ничего не найдено' : 'Все доступные роутеры выбраны'));
   }
-  search.oninput = search.onclick = () => choose(true);
-  dialog.addEventListener('click', (e) => {
-    if (!picker.contains(e.target)) options.hidden = true;
-  });
+  search.oninput = () => {
+    choose();
+    options.scrollTop = 0;
+  };
   search.onkeydown = (e) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      choose(true);
+      choose();
       options.querySelector('button')?.focus();
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (options.hidden) choose(true);
-      else if (options.querySelectorAll('button').length === 1) options.querySelector('button').click();
+      if (options.querySelectorAll('button').length === 1) options.querySelector('button').click();
     }
   };
   choose();
   const extra = node('details', '', 'customer-extra');
   const secondary = node('div', '', 'customer-fields');
-  extra.append(node('summary', 'Обслуживание, теги и заметки'), secondary);
+  extra.append(node('summary', 'Обслуживание, теги и дополнительные контакты'), secondary);
   input(secondary, 'provider', 'Провайдер', 128);
   input(secondary, 'tags', 'Группы и теги', 256);
   input(secondary, 'installed', 'Дата установки', 10, 'date');
@@ -1039,14 +1207,15 @@ function clientEditor(client, saved) {
       ['high', 'Высокий'],
       ['urgent', 'Срочно'],
     ],
-    client.priority || ''
+    client.priority === 'normal' ? '' : client.priority || ''
   );
   const urgency = node('label', 'Приоритет');
   urgency.append(inputs.priority);
   secondary.append(urgency);
-  input(extra, 'notes', 'Заметки', 2000, 'textarea').rows = 2;
+
   body.append(extra);
   dialog.showModal();
+  if (router) body.scrollTop = 0;
 }
 
 async function accessPage() {
