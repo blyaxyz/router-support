@@ -1,3 +1,3 @@
 """Router Support backend package."""
 
-__version__ = "2026.12.27.6"
+__version__ = "2026.12.27.7"

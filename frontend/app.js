@@ -217,8 +217,7 @@ function render() {
   renderPendingConnections();
   renderDesk();
   const filtered = selectRouters();
-  const expanded = new Set([...elements.routers.querySelectorAll('.device-extra[open]')]
-    .map(item => item.querySelector('.uuid').textContent));
+  syncDeviceSheet();
   const cards = document.createDocumentFragment();
   let group = '';
   for (const router of elements.routers.hidden?[]:filtered) {
@@ -234,47 +233,20 @@ function render() {
     const name=card.querySelector('h2')
     name.replaceChildren(action(router.name,()=>devicePage(router.uuid),'device-name'))
     card.querySelector('.model').textContent = router.model || 'Модель не определена';
-    card.querySelector('.uuid').textContent = router.uuid;
-    card.querySelector('.firmware').textContent = router.firmware || '—';
     renderAgentOffer(card, router);
     const extra = card.querySelector('.device-extra');
-    extra.open = expanded.has(router.uuid);
-    if (router.notes || drafts.has(router.uuid)) extra.querySelector('summary').textContent += ' •';
-    card.querySelector('.mac').textContent = router.mac_address || '—';
-    card.querySelector('.ip-location').textContent = [
-      router.ip_country, router.ip_region, router.ip_city,
-    ].filter(Boolean).join(', ') || '—';
-    card.querySelector('.ip-isp').textContent = [
-      router.ip_isp, router.ip_asn ? `AS${String(router.ip_asn).replace(/^AS/i, '')}` : '',
-    ].filter(Boolean).join(' · ') || '—';
-    card.querySelector('.port').textContent = `127.0.0.1:${router.ssh_port}`;
-    card.querySelector('.tunnel').textContent = router.tunnel_status === 'connected'
-      ? (router.status==='degraded'?'Порт открыт · SSH не отвечает':'Туннель подключён')
-      : 'Туннель не подключён';
-    card.querySelector('.seen').textContent = relativeTime(router.last_seen);
+    extra.dataset.uuid = router.uuid;
+    extra.onclick = () => openDeviceSheet(router);
+    noteFlag(extra, router);
     const badge = card.querySelector('.status');
     badge.textContent = labels[router.status] + (router.status_since ? ' · ' + duration(router.status_since) : '');
     badge.setAttribute('aria-label', badge.textContent + ' · История связи');
     badge.classList.add(router.status);
     badge.title = 'Показать состояние SSH и историю связи';
     badge.onclick = () => showHistory(router);
-    card.querySelector('.rename').addEventListener('click', () => renameRouter(router));
-    const notes = card.querySelector('.notes');
     const journal = card.querySelector('.router-journal');
     journal.hidden = !admin();
     journal.onclick = () => openJournal(router.uuid);
-    notes.value = drafts.get(router.uuid) ?? router.notes ?? '';
-    const caption = card.querySelector('.notes-label span');
-    function updateDraft() {
-      if (notes.value === router.notes) drafts.delete(router.uuid);
-      else drafts.set(router.uuid, notes.value);
-      caption.textContent = drafts.has(router.uuid) ? 'Заметки · черновик' : 'Заметки';
-    }
-    notes.addEventListener('input', updateDraft);
-    updateDraft();
-    card.querySelector('.save-notes').addEventListener('click', (event) =>
-      saveNotes(router, notes, event.currentTarget));
-    card.querySelector('.delete-router').addEventListener('click', () => deleteRouter(router));
     const button = card.querySelector('.support-button');
     const session = state.sessions.get(router.uuid);
     const anotherSessionActive = !session && hasMine();
@@ -335,7 +307,6 @@ function render() {
       }
     }
     card.querySelector('.details').onclick = () => devicePage(router.uuid, 'charts');
-    if (profile.role === 'observer') notes.readOnly = true;
     cards.append(card);
   }
   elements.routers.replaceChildren(cards);
@@ -347,32 +318,37 @@ function render() {
   elements.message.textContent = filtered.length ? '' : 'Устройства не найдены';
 }
 
-async function saveNotes(router, textarea, button) {
-  button.disabled = true;
-  const submitted = textarea.value;
+async function saveNotes(router) {
+  const submitted = sheetNotes.value;
+  const uuid = router.uuid;
+  if (!operator() || savingNotes.has(uuid) || !drafts.has(uuid)) return;
+  savingNotes.add(uuid);
+  noteState(router);
+  let feedback;
   try {
     const response = await fetch(`/api/routers/${router.uuid}/notes`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notes: textarea.value }),
+      body: JSON.stringify({ notes: submitted }),
     });
     requireAccess(response);
     const result = await response.json();
     if (!response.ok) throw new Error(result.detail || `Ошибка сохранения: ${response.status}`);
-    const current = state.routers.find(item => item.uuid === router.uuid);
-    router.notes = result.notes;
-    if (current) current.notes = result.notes;
-    if (drafts.get(router.uuid) === submitted || !drafts.has(router.uuid)) {
-      drafts.delete(router.uuid);
-      textarea.value = result.notes;
-      textarea.dispatchEvent(new Event('input'));
+    const current = state.routers.find(item => item.uuid === uuid);
+    if (!current) return;
+    current.notes = result.notes;
+    if (drafts.get(uuid) === submitted) {
+      drafts.delete(uuid);
+      if (deviceSheet.dataset.uuid === uuid) sheetNotes.value = result.notes;
+      feedback = 'Сохранено';
     }
-    button.textContent = 'Сохранено';
+    render();
   } catch (error) {
-    elements.message.textContent = error.message;
+    feedback = error.message;
+    if (deviceSheet.dataset.uuid !== uuid) elements.message.textContent = feedback;
   } finally {
-    button.disabled = false;
-    setTimeout(() => { button.textContent = 'Сохранить заметки'; }, 1500);
+    savingNotes.delete(uuid);
+    if (deviceSheet.dataset.uuid === uuid) noteState(router, feedback);
   }
 }
 
@@ -400,7 +376,8 @@ async function deleteRouter(router) {
       ? `Подключение «${router.name}» удалено; команда полного удаления отправлена агенту.`
       : `Подключение «${router.name}» удалено с сервера. Роутер был офлайн; его следующее обращение появится в карантине.`;
   } catch (error) {
-    elements.message.textContent = error.message;
+    if (deviceSheet.open && deviceSheet.dataset.uuid === router.uuid) alert(error.message);
+    else elements.message.textContent = error.message;
   }
 }
 
@@ -446,10 +423,12 @@ async function renameRouter(router) {
     requireAccess(response);
     const result = await response.json();
     if (!response.ok) throw new Error(result.detail || `Ошибка переименования: ${response.status}`);
-    router.name = result.hostname;
+    const current = state.routers.find(item => item.uuid === router.uuid);
+    if (current) current.name = result.hostname;
     render();
   } catch (error) {
-    elements.message.textContent = error.message;
+    if (deviceSheet.open && deviceSheet.dataset.uuid === router.uuid) alert(error.message);
+    else elements.message.textContent = error.message;
   }
 }
 
@@ -549,16 +528,7 @@ async function loadRouters() {
       const dialog = byId(id);
       if (dialog.open && dialog.dataset.uuid && String(state.sessions.get(dialog.dataset.uuid)?.id) !== dialog.dataset.session) dialog.close();
     }
-    const focused = document.activeElement;
-    const editing = focused.matches('.notes') ? focused.closest('.router-card') : null;
-    const uuid = editing?.querySelector('.uuid').textContent;
     render();
-    if (uuid) {
-      const card = [...elements.routers.children].find(node => node.querySelector('.uuid')?.textContent === uuid);
-      const notes = card?.querySelector('.notes');
-      notes?.focus({ preventScroll: true });
-      notes?.setSelectionRange(focused.selectionStart, focused.selectionEnd);
-    }
     refreshWorkspace();
     byId('sync').classList.remove('stale');
     byId('sync').textContent = (desk.failed?'Часть данных недоступна · ':'Обновлено в ') + new Date().toLocaleTimeString('ru');

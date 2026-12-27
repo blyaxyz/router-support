@@ -18,9 +18,6 @@ function renderCardFacts(card, r) {
     .filter(Boolean)
     .join(' · ');
   cpu.title = hardwareName(r);
-  card.querySelector('.full-cpu').textContent = hardwareName(r) || 'Нет данных';
-  card.querySelector('.package-arch').textContent = h.packages || 'Нет данных';
-  card.querySelector('.full-ram').textContent = metric(r, 'ram');
   const ip = card.querySelector('.public-ip');
   ip.disabled = !r.public_ip;
   ip.textContent = r.public_ip || 'IP неизвестен';
@@ -323,3 +320,131 @@ function renderOverview() {
     shortcuts.append(b);
   }
 }
+
+const deviceSheet = byId('device-sheet');
+const sheetNotes = byId('sheet-notes');
+const savingNotes = new Set();
+const sheetRouter = () => state.routers.find((r) => r.uuid === deviceSheet.dataset.uuid);
+const sheetTrigger = () =>
+  Array.from(elements.routers.querySelectorAll('.device-extra')).find(
+    (b) => b.dataset.uuid === deviceSheet.dataset.uuid
+  );
+function noteFlag(button, r) {
+  const flag = button.querySelector('.note-flag');
+  flag.textContent = drafts.has(r.uuid) ? 'Черновик' : r.notes ? '●' : '';
+  flag.title = r.notes ? 'Есть заметки' : '';
+}
+function noteState(r, feedback) {
+  const saving = savingNotes.has(r.uuid),
+    dirty = drafts.has(r.uuid);
+  byId('sheet-count').textContent = sheetNotes.value.length + ' / 2000';
+  byId('sheet-feedback').textContent = saving
+    ? 'Сохранение…'
+    : feedback || (dirty ? 'Черновик в этой вкладке' : operator() ? '' : 'Только чтение');
+  deviceSheet.querySelector('.save-notes').disabled = !dirty || saving;
+  const trigger = sheetTrigger();
+  if (trigger) noteFlag(trigger, r);
+}
+function sheetFacts(list, rows) {
+  list.replaceChildren();
+  for (const [key, value, copy] of rows) {
+    const row = node('div');
+    const cell = node('dd', value || '—');
+    if (copy && value) {
+      const button = action('⧉', async () => {
+        await navigator.clipboard.writeText(value);
+        button.textContent = '✓';
+        setTimeout(() => (button.textContent = '⧉'), 1400);
+      });
+      button.setAttribute('aria-label', 'Скопировать ' + key);
+      button.title = 'Скопировать ' + key;
+      cell.append(button);
+    }
+    row.append(node('dt', key), cell);
+    list.append(row);
+  }
+}
+function syncDeviceSheet() {
+  if (!deviceSheet.open) return;
+  const r = sheetRouter();
+  if (!r) {
+    deviceSheet.close();
+    return;
+  }
+  byId('sheet-name').textContent = r.name;
+  byId('sheet-subtitle').textContent = [customerFor(r)?.name, r.model].filter(Boolean).join(' · ');
+  const status = deviceSheet.querySelector('.status');
+  status.className = 'status ' + r.status;
+  status.textContent = labels[r.status];
+  const h = r.hardware || {};
+  const tunnel =
+    r.tunnel_status === 'connected'
+      ? r.status === 'degraded'
+        ? 'Порт открыт, SSH не отвечает'
+        : 'Подключён'
+      : 'Не подключён';
+  sheetFacts(byId('sheet-network'), [
+    ['Внешний IP', r.public_ip, true],
+    [
+      'Провайдер',
+      [r.ip_isp, r.ip_asn ? 'AS' + String(r.ip_asn).replace(/^AS/i, '') : '']
+        .filter(Boolean)
+        .join(' · '),
+    ],
+    ['Регион', [r.ip_country, r.ip_region, r.ip_city].filter(Boolean).join(', ')],
+    ['Последний ответ', new Date(r.last_seen).toLocaleString('ru')],
+    ['Туннель SSH', tunnel],
+    ['Обратный порт', '127.0.0.1:' + r.ssh_port, true],
+  ]);
+  sheetFacts(byId('sheet-hardware'), [
+    ['OpenWrt', r.firmware],
+    ['Процессор', hardwareName(r)],
+    ['Архитектура', [h.arch, h.logical && h.logical + ' лог. CPU'].filter(Boolean).join(' · ')],
+    ['Пакеты OpenWrt', h.packages],
+    ['Память', metric(r, 'ram')],
+    ['MAC', r.mac_address, true],
+    ['UUID', r.uuid, true],
+  ]);
+  if (!drafts.has(r.uuid) && sheetNotes.value !== (r.notes || '')) {
+    sheetNotes.value = r.notes || '';
+    noteState(r);
+  }
+}
+function openDeviceSheet(r) {
+  deviceSheet.dataset.uuid = r.uuid;
+  sheetNotes.readOnly = !operator();
+  sheetNotes.value = drafts.get(r.uuid) ?? r.notes ?? '';
+  noteState(r);
+  deviceSheet.showModal();
+  syncDeviceSheet();
+  deviceSheet.querySelector('.sheet-body').scrollTop = 0;
+}
+deviceSheet.addEventListener('close', () => {
+  if (deviceSheet.open) return;
+  sheetTrigger()?.focus({ preventScroll: true });
+  delete deviceSheet.dataset.uuid;
+});
+deviceSheet.addEventListener('click', (event) => {
+  if (event.target === deviceSheet && event.clientX < deviceSheet.getBoundingClientRect().left)
+    deviceSheet.close();
+});
+sheetNotes.oninput = () => {
+  const r = sheetRouter();
+  if (!r) return;
+  if (sheetNotes.value === (r.notes || '') && !savingNotes.has(r.uuid)) drafts.delete(r.uuid);
+  else drafts.set(r.uuid, sheetNotes.value);
+  noteState(r);
+};
+const saveSheetNotes = () => {
+  const r = sheetRouter();
+  if (r) saveNotes(r);
+};
+sheetNotes.onkeydown = (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    saveSheetNotes();
+  }
+};
+deviceSheet.querySelector('.save-notes').onclick = saveSheetNotes;
+deviceSheet.querySelector('.rename').onclick = () => renameRouter(sheetRouter());
+deviceSheet.querySelector('.delete-router').onclick = () => deleteRouter(sheetRouter());

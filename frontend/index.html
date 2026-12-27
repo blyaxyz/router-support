@@ -131,32 +131,48 @@
       </div>
       <div class="card-footer">
         <button class="router-journal secondary" hidden>Журнал</button>
-        <details class="device-extra">
-          <summary>Сведения и заметки</summary>
-          <dl class="device-meta">
-            <div><dt>Последний ответ</dt><dd class="seen"></dd></div>
-            <div><dt>Провайдер</dt><dd class="ip-isp"></dd></div>
-            <div><dt>OpenWrt</dt><dd class="firmware"></dd></div>
-            <div><dt>Процессор</dt><dd class="full-cpu"></dd></div>
-            <div><dt>Пакеты OpenWrt</dt><dd class="package-arch"></dd></div>
-            <div><dt>Память</dt><dd class="full-ram"></dd></div>
-            <div><dt>Регион</dt><dd class="ip-location"></dd></div>
-            <div><dt>Reverse SSH</dt><dd><span class="port"></span><br><span class="tunnel"></span></dd></div>
-            <div><dt>MAC</dt><dd class="mac"></dd></div>
-            <div><dt>UUID</dt><dd class="uuid"></dd></div>
-          </dl>
-          <label class="notes-label"><span>Заметки</span>
-            <textarea class="notes" maxlength="2000" rows="3" placeholder="Адрес установки, контакт, особенности…"></textarea>
-          </label>
-          <div class="device-actions">
-            <button class="rename secondary" type="button">Переименовать</button>
-            <button class="save-notes secondary" type="button">Сохранить заметки</button>
-            <button class="delete-router danger" type="button">Удалить подключение</button>
-          </div>
-        </details>
+        <button type="button" class="device-extra secondary" aria-haspopup="dialog" aria-controls="device-sheet">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M6 9h5m-5 4h3"/></svg>
+          Сведения и заметки<span class="note-flag"></span>
+        </button>
       </div>
     </article>
   </template>
+  <dialog id="device-sheet" class="detail" aria-labelledby="sheet-name" aria-describedby="sheet-subtitle">
+    <div class="sheet-heading">
+      <div>
+        <small>Сведения и заметки</small>
+        <h2 id="sheet-name"></h2>
+        <p id="sheet-subtitle"></p>
+      </div>
+      <form method="dialog"><button class="secondary" aria-label="Закрыть" autofocus>×</button></form>
+    </div>
+    <div class="sheet-body">
+      <section>
+        <div class="sheet-row">
+          <label for="sheet-notes">Заметки</label>
+          <small id="sheet-count"></small>
+        </div>
+        <textarea id="sheet-notes" class="notes" maxlength="2000" rows="4" placeholder="Адрес установки, контакт, особенности…" aria-describedby="sheet-feedback"></textarea>
+        <div class="sheet-row">
+          <small id="sheet-feedback" role="status"></small>
+          <button class="save-notes" type="button" title="Ctrl + Enter или ⌘ + Enter">Сохранить</button>
+        </div>
+      </section>
+      <section>
+        <div class="sheet-row"><h3>Сеть и связь</h3><span class="status"></span></div>
+        <dl id="sheet-network"></dl>
+      </section>
+      <section>
+        <h3>Устройство</h3>
+        <dl id="sheet-hardware"></dl>
+      </section>
+      <div class="sheet-actions">
+        <button class="rename secondary" type="button">Переименовать</button>
+        <button class="delete-router danger" type="button">Удалить подключение</button>
+      </div>
+    </div>
+  </dialog>
   <dialog id="updates-dialog" class="detail">
     <form method="dialog" class="terminal-heading"><strong>Обновления</strong><button class="secondary">Закрыть</button></form>
     <div class="release-body">

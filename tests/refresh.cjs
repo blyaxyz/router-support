@@ -71,6 +71,10 @@ const { chromium } = require('playwright-core'),
       await page.route('https://panel.test/**', async (route) => {
         const u = new URL(route.request().url()),
           p = u.pathname;
+        if (p === '/api/routers/' + r.uuid + '/notes' && route.request().method() === 'PUT') {
+          r.notes = route.request().postDataJSON().notes;
+          return route.fulfill({ json: { notes: r.notes } });
+        }
         if (p === '/api/tasks')
           return route.fulfill({
             json: {
@@ -362,13 +366,51 @@ const { chromium } = require('playwright-core'),
       await event.waitFor();
       assert.equal(await journal.locator('#journal-device').inputValue(), r.uuid);
       await journal.locator('#logs-close').click();
-      await card.locator('.device-extra summary').click();
-      assert.match(await card.locator('.full-cpu').innerText(), /1004Kc/);
-      assert.match(await card.locator('.package-arch').innerText(), /mipsel_24kc/);
+      const info = card.locator('.device-extra');
+      const sheet = page.locator('#device-sheet');
+      const notes = sheet.locator('.notes');
+      await info.scrollIntoViewIfNeeded();
+      const positions = () =>
+        page
+          .locator('.router-card')
+          .evaluateAll((cards) => cards.map((c) => [c.offsetTop, c.offsetHeight, c.offsetWidth]));
+      const before = await positions();
+      const scroll = await page.evaluate(() => window.scrollY);
+      await info.click();
+      assert.deepEqual(await positions(), before);
+      assert.match(await sheet.locator('#sheet-hardware').innerText(), /1004Kc/);
+      assert.match(await sheet.locator('#sheet-hardware').innerText(), /mipsel_24kc/);
+      assert(await sheet.locator('.sheet-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      await notes.fill('Тестовый черновик');
+      await notes.evaluate((el) => el.setSelectionRange(2, 5));
+      await page.evaluate(async () => await loadRouters());
+      assert.deepEqual(
+        await notes.evaluate((el) => [
+          document.activeElement === el,
+          el.selectionStart,
+          el.selectionEnd,
+        ]),
+        [true, 2, 5]
+      );
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+      assert.equal(await page.evaluate(() => window.scrollY), scroll);
+      assert.match(await info.textContent(), /Черновик/);
+      await page.locator('.router-card').filter({ hasText: 'Home' }).locator('.device-extra').click();
+      assert.equal(await notes.inputValue(), '');
+      await sheet.getByRole('button', { name: 'Закрыть' }).click();
+      await info.click();
+      assert.equal(await notes.inputValue(), 'Тестовый черновик');
+      await notes.press('Control+Enter');
+      await sheet.getByText('Сохранено', { exact: true }).waitFor();
+      assert.equal(r.notes, 'Тестовый черновик');
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+      assert.doesNotMatch(await info.textContent(), /Черновик/);
       await card.locator('.agent-update').click();
       await card.getByText('В очереди · 2026.12.26.4').waitFor();
       assert.deepEqual(submissions, [{ routers: [r.uuid], tag: r.agent_tag }]);
-      assert(await card.locator('.notes').isVisible());
+
       await card.locator('.terminal-link').first().click();
       await page.getByText('Подключено', { exact: true }).waitFor();
       await page.evaluate(() => selectedTab.terminal.focus());
