@@ -341,6 +341,20 @@ def test_staged_agent_and_watchdog(tmp_path):
     assert (root / "router-support.rollback").read_text().strip() == "14:2027.1.1.1:2026.12.26.2"
 
 
+def test_active_updates_are_not_lost_behind_history(site, monkeypatch):
+    client, state, _ = site
+    monkeypatch.setattr(state, "rollout_ready", asyncio.Event())
+    with state.database.connect() as db:
+        db.executemany(
+            "INSERT INTO releases_queue(router_id, status) VALUES (1, ?)",
+            [("queued",)] + [("done",)] * 305,
+        )
+    jobs = client.get("/api/updates/jobs", headers=ADMIN).json()["items"]
+    assert len(jobs) == 301
+    assert jobs[-1]["status"] == "queued"
+    assert jobs[-1]["uuid"] == UUID
+
+
 def test_lost_restart_is_not_a_rollback(site, monkeypatch):
     client, state, _ = site
     # This test steps the queue manually.

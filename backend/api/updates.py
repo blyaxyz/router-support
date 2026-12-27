@@ -76,8 +76,12 @@ def upgrade_server(payload: ServerRelease, request: Request):
 @router.get("/jobs")
 def jobs(request: Request):
     with request.app.state.database.connect() as db:
-        rows = db.execute("""SELECT q.*,r.name FROM releases_queue q JOIN routers r ON r.id=q.router_id
-                           ORDER BY q.id DESC LIMIT 300""")
+        rows = db.execute("""SELECT q.*,r.name,r.uuid FROM releases_queue q
+            JOIN routers r ON r.id=q.router_id
+            WHERE q.status IN ('queued','installing','verifying') OR q.id IN (
+                SELECT id FROM releases_queue WHERE status NOT IN ('queued','installing','verifying')
+                ORDER BY id DESC LIMIT 300
+            ) ORDER BY q.id DESC""")
         return {"configured": public_key() is not None, "items": [dict(row) for row in rows]}
 
 

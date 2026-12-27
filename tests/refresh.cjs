@@ -29,6 +29,8 @@ const { chromium } = require('playwright-core'),
       const submissions = [];
       const serverSubmissions = [];
       let serverJob = null;
+      let jobs = [],
+        releaseChecks = 0;
       const server = {
         tag: 'server-2099.1.1.1',
         version: '2099.1.1.1',
@@ -280,7 +282,8 @@ const { chromium } = require('playwright-core'),
             json: { devices: 100, online: 98, services: { 'router-support': 'active' } },
           });
         if (p.endsWith('/files')) json = { free: 34500000, files: [{ name: 'example', bytes: 12 }] };
-        if (p === '/api/updates')
+        if (p === '/api/updates/check') releaseChecks++;
+        if (p === '/api/updates' || p === '/api/updates/check')
           json = {
             installed: '2026.12.26.2',
             channel: 'Stable',
@@ -296,12 +299,30 @@ const { chromium } = require('playwright-core'),
           serverJob = { tag: server.tag, status: 'checking', detail: 'Проверяем выпуск' };
           json = serverJob;
         }
-        if (p.endsWith('/jobs')) json = { configured: true, items: [] };
+        if (p.endsWith('/jobs')) json = { configured: true, items: jobs };
+        if (p === '/api/updates/jobs/1' && route.request().method() === 'DELETE') {
+          jobs[0].status = 'cancelled';
+          delete r.agent_job;
+          json = { cancelled: true };
+        }
         if (p.endsWith('/jobs') && route.request().method() === 'POST') {
           submissions.push(route.request().postDataJSON());
           r.agent_job = 'queued';
           r.job_version = r.agent_update;
-          json = { count: 1 };
+          jobs = route
+            .request()
+            .postDataJSON()
+            .routers.map((uuid, i) => ({
+              uuid,
+              id: i + 1,
+              name: [r.name, 'Home', 'Lab'][i],
+              status: 'queued',
+              version: r.agent_update,
+              actor: 'admin',
+              changed: now,
+              detail: 'Ожидание связи',
+            }));
+          json = { count: jobs.length };
         }
         await route.fulfill({ json });
       });
@@ -571,13 +592,51 @@ const { chromium } = require('playwright-core'),
       await page.locator('#scp-dialog form[method=dialog] button').click();
       await page.locator('#terminal-close').click();
       delete r.agent_job;
+      jobs = [];
       await page.evaluate(async () => await loadRouters());
       await page.locator('#open-updates').click();
-      const releases = page.locator('#updates-dialog');
-      assert.equal(await releases.locator('code').count(), 0);
+      const releases = page.locator('#update-center');
+      const chooseAll = releases.locator('.update-bulk input');
+      await chooseAll.waitFor();
+      assert.equal(await releases.locator('.update-router').count(), 3);
+      await releases.locator('#server-controls').getByText('Сессии · 1').waitFor();
+      const updateFilter = releases.getByLabel('Фильтр обновлений');
+      await updateFilter.selectOption('online');
+      assert.equal(await releases.locator('.update-router').count(), 2);
+      await releases.getByText('Обновить все · 2').waitFor();
+      await updateFilter.selectOption('available');
+      active = false;
+      await releases.getByText('Проверить сейчас').click();
+      await releases.getByText('Обновить сервер до ' + server.version).waitFor();
+      assert.equal(releaseChecks, 1);
+      await page.evaluate(() => {
+        state.routers[0].managed_updates = false;
+        byId('update-center').paint();
+      });
+      await releases.getByRole('button', { name: 'Вручную' }).click();
+      await page.locator('#updates-dialog code').waitFor();
+      await page.locator('#updates-dialog').getByText('Закрыть').click();
+      await page.evaluate(async () => await loadRouters());
+      const query = releases.getByLabel('Поиск в обновлениях');
+      await query.fill('office');
+      await chooseAll.check();
+      assert.equal(await releases.locator('.update-router input:checked').count(), 1);
+      await query.fill('Home');
+      await releases.getByText('Вне фильтра выбрано · 1').waitFor();
+      await query.fill('');
+      assert(await chooseAll.evaluate((el) => el.indeterminate));
+      await chooseAll.check();
+      assert(await releases.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
       page.once('dialog', (d) => d.accept());
-      await releases.getByText('Обновить агентов · 3').click();
-      await page.locator('#server-controls button').waitFor();
+      await releases.getByText('Обновить выбранные · 3').click();
+      await releases.locator('.update-job').first().waitFor();
+      await releases.locator('.update-job summary').first().click();
+      await releases.getByText(/#1 · admin · Ожидание связи/).waitFor();
+      page.once('dialog', (d) => d.accept());
+      await releases.getByText('Отменить', { exact: true }).first().click();
+      await releases.locator('.update-tabs button[data-mode=history] span').getByText('1').waitFor();
+      await releases.getByRole('button', { name: 'История', exact: true }).click();
+      await releases.locator('.update-job .cancelled').waitFor();
       assert.deepEqual(submissions[1], { routers: [r.uuid, 'test2', 'test3'], tag: r.agent_tag });
       page.once('dialog', (d) => d.accept());
       await page.locator('#server-controls button').click();
@@ -593,6 +652,8 @@ const { chromium } = require('playwright-core'),
         .locator('#server-controls')
         .getByText(/Сервер обновлён/)
         .waitFor();
+      active = true;
+      await page.evaluate(async () => await loadRouters());
       await navigate('Обзор');
       await page.locator('#search').fill('office');
       await mode('table');
@@ -945,6 +1006,13 @@ const { chromium } = require('playwright-core'),
             .evaluateAll((items) => items.map((b) => b.dataset.section));
           const extra = actor.role === 'observer' ? [] : ['Копии'];
           assert.deepEqual(sections, ['Обзор', 'Поддержка', ...extra, 'Обновления']);
+          await navigate('Обновления');
+          await page.locator('#update-center .update-product').first().waitFor();
+          assert.equal(
+            await page.locator('#update-check,#server-controls button,.update-router>button').count(),
+            0
+          );
+          assert.equal(await page.locator('#update-center .update-tabs button').count(), 1);
           await navigate('Поддержка');
           assert.deepEqual(
             await page
