@@ -156,7 +156,7 @@
     <form method="dialog" class="terminal-heading"><strong></strong><button class="secondary">Закрыть</button></form>
     <div id="tmp-files"></div>
     <form id="scp-form">
-      <p>Один файл до 16 МиБ в /tmp. Проверьте свободную память роутера. Имя файла получит уникальный префикс.</p>
+      <p>Один файл до 64 МиБ в /tmp. Для файла в 64 МиБ нужно минимум 65 МиБ свободного места. Имя файла получит уникальный префикс.</p>
       <label class="drop">Перетащите файл или выберите его<input type="file" id="scp-file" required aria-label="Файл для передачи"></label><progress id="upload-progress" max="100" value="0"></progress>
       <select id="scp-mode" aria-label="Режим SCP">
         <option value="auto">Авто · scp с переходом на -O при отсутствии SFTP</option>

@@ -20,8 +20,8 @@ byId('scp-form').addEventListener('submit', async (event) => {
   const file = byId('scp-file').files[0];
   const dialog = byId('scp-dialog');
   const output = byId('scp-result');
-  if (!file || !file.size || file.size > 16 * 1024 * 1024) {
-    output.textContent = 'Выберите непустой файл до 16 МиБ.';
+  if (!file || !file.size || file.size > 64 * 1024 * 1024) {
+    output.textContent = 'Выберите непустой файл до 64 МиБ.';
     return;
   }
   const filename = file.name

@@ -16,7 +16,9 @@ from backend.event_log import record_event
 from backend.services.maintenance import remote
 
 router = APIRouter(tags=["transfers"], dependencies=[Depends(require_engineer)])
-MAX_BYTES = 16 * 1024 * 1024
+MAX_MIB = 64
+MAX_BYTES = MAX_MIB * 1024 * 1024
+TRANSFER_TIMEOUT = 120
 
 
 def copy_file(manager, uuid, session_id, source, target, mode):
@@ -42,7 +44,7 @@ def copy_file(manager, uuid, session_id, source, target, mode):
         try:
             if not manager.register_child(session_id, process):
                 raise HTTPException(409, "Сессия поддержки завершена")
-            _, error = process.communicate(timeout=120)
+            _, error = process.communicate(timeout=TRANSFER_TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             raise HTTPException(504, "Превышено время передачи SCP") from exc
         finally:
@@ -86,7 +88,7 @@ async def upload(
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > MAX_BYTES:
-                    raise HTTPException(413, "Максимальный размер файла — 16 МиБ")
+                    raise HTTPException(413, f"Максимальный размер файла — {MAX_MIB} МиБ")
                 if chunk:
                     await run_in_threadpool(stream.write, chunk)
         if not size:
@@ -157,9 +159,10 @@ def download(
         request.app.state.session_manager,
         router_uuid,
         f"cd /tmp && test -f {name} && test ! -L {name} && head -c {MAX_BYTES + 1} {name}",
+        timeout=TRANSFER_TIMEOUT,
     )
     if len(data) > MAX_BYTES:
-        raise HTTPException(413, "Файл больше 16 МиБ")
+        raise HTTPException(413, f"Файл больше {MAX_MIB} МиБ")
     return Response(
         data,
         media_type="application/octet-stream",

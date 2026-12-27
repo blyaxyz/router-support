@@ -145,6 +145,27 @@ def test_upload_requires_authorization_active_session_and_valid_file(panel, monk
     assert client.post(UPLOAD, headers=BINARY, content=b"x").status_code == 409
 
 
+def test_scp_size_limit_and_tmp_reserve(panel, monkeypatch):
+    client, _ = panel
+    mib = 1024 * 1024
+    limit = 64 * mib
+    assert transfers.MAX_BYTES == limit
+    space = {"free": limit + mib}
+    monkeypatch.setattr(transfers, "files", lambda *_: space)
+    copied = []
+
+    def copy(manager, uuid, session, source, target, mode):
+        copied.append(source.stat().st_size)
+        return "scp"
+
+    monkeypatch.setattr(transfers, "copy_file", copy)
+    assert client.post(UPLOAD, headers=BINARY, content=bytes(limit)).json()["bytes"] == limit
+    assert client.post(UPLOAD, headers=BINARY, content=bytes(limit + 1)).status_code == 413
+    space["free"] -= 1
+    assert client.post(UPLOAD, headers=BINARY, content=bytes(limit)).status_code == 413
+    assert copied == [limit]
+
+
 @pytest.mark.parametrize("mode", ["standard", "legacy", "auto"])
 def test_native_scp_bytes(panel, monkeypatch, tmp_path, mode):
     """Run real SCP protocols with a local transport stub instead of a network."""

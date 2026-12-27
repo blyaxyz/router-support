@@ -281,7 +281,7 @@ def test_queue_respects_offline_and_missing_approval(site, monkeypatch):
 def test_file_listing_and_download(site, monkeypatch):
     client, _, _ = site
 
-    def listing(manager, uuid, command):
+    def listing(manager, uuid, command, *, timeout=None):
         return b"2300\n4 test.cfg\n" if "df -k" in command else b"data"
 
     monkeypatch.setattr("backend.api.transfers.remote", listing)
