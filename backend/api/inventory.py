@@ -22,7 +22,7 @@ def inventory(request, uuid=None):
         """SELECT (SELECT COUNT(*) FROM availability WHERE router_id=r.id AND status!='online' AND observed_at>=?) drops,
                (SELECT max(stamp) FROM snapshots WHERE router_id=r.id) last_backup,
                EXISTS(SELECT 1 FROM ssh_checks WHERE router_id=r.id AND ok=0 AND stamp>unixepoch()-90) ssh_failed,e.client_id, COALESCE(e.lite,0) AS lite, COALESCE(e.consent,0) AS consent,
-                      COALESCE(e.approved,0) AS approved, r.tunnel_diag AS report, m.data AS sample, m.stamp AS sample_at, r.uuid, r.name, agent_version, model, firmware, ram_mb, mac_address, ssh_port,
+                      COALESCE(e.approved,0) AS approved, r.hardware AS device_hw,r.tunnel_diag AS report, m.data AS sample, m.stamp AS sample_at, r.uuid, r.name, agent_version, model, firmware, ram_mb, mac_address, ssh_port,
                       notes, public_ip, ip_country, ip_region, ip_city, ip_isp, ip_asn,
                       created_at, last_seen, q.status AS agent_job, q.version AS job_version, a.status AS observed, a.observed_at
                FROM routers r LEFT JOIN equipment e ON e.router_id=r.id
@@ -50,6 +50,7 @@ def inventory(request, uuid=None):
             RouterResponse(
                 **dict(row),
                 status=status,
+                hardware=json.loads(row["device_hw"]) if row["device_hw"] else None,
                 tunnel_diag=json.loads(row["report"]) if row["report"] else None,
                 tunnel_status="connected" if connected else "disconnected",
                 agent_tag=tag,

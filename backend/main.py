@@ -230,6 +230,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def operations_script(request: Request):
             return protected_file(request, "operations.js")
 
+        @app.get("/overview.js", include_in_schema=False)
+        def overview_script(request: Request):
+            return protected_file(request, "overview.js")
+
         @app.get("/desk.js", include_in_schema=False)
         def desk_script(request: Request):
             return protected_file(request, "desk.js")

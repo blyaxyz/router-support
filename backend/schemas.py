@@ -19,7 +19,16 @@ def normalize_mac(value: str) -> str:
     return value.upper()
 
 
+class Hardware(BaseModel):
+    cpu: str = Field(default="", max_length=256)
+    soc: str = Field(default="", max_length=256)
+    arch: str = Field(default="", max_length=128)
+    packages: str = Field(default="", max_length=128)
+    logical: int = Field(default=0, ge=0, le=4096)
+
+
 class RegisterRequest(BaseModel):
+    hardware: Hardware | None = None
     uuid: UUID
     hostname: str = Field(min_length=1, max_length=128)
     model: str = Field(default="", max_length=256)
@@ -100,6 +109,7 @@ class TunnelReport(BaseModel):
 
 
 class HeartbeatRequest(BaseModel):
+    hardware: Hardware | None = None
     quality: dict[Literal["probe", "dns_ms", "second", "jitter"], FiniteFloat] | None = None
     approved_reboot: int = Field(default=0, ge=0, le=10**15)
     guard_result: str = Field(default="", pattern=r"^(?:|[0-9]{1,18} (?:confirmed|rolledback))$")
@@ -177,6 +187,7 @@ class PendingConnectionResponse(BaseModel):
 
 
 class RouterResponse(BaseModel):
+    hardware: Hardware | None = None
     drops: int = 0
     last_backup: int | None = None
     health: dict | None = None

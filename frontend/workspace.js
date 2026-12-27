@@ -126,12 +126,25 @@ function renderTable(rows) {
   if (box.hidden) return;
   grid(
     box,
-    ['Устройство', 'Статус', 'IP', 'Модель', 'CPU', 'RAM', 'Агент', 'Связь'],
+    [
+      'Устройство',
+      'Статус',
+      'IP',
+      'Модель',
+      'Процессор',
+      'Архитектура',
+      'CPU',
+      'RAM',
+      'Агент',
+      'Связь',
+    ],
     rows.map((r) => [
       action(r.name, () => devicePage(r.uuid)),
       node('span', labels[r.status], 'status ' + r.status),
       r.public_ip,
       r.model,
+      hardwareName(r) || '—',
+      rArch(r) || '—',
       metric(r, 'cpu'),
       metric(r, 'ram'),
       r.agent_version,
@@ -309,6 +322,7 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
       .filter(Boolean)
       .join(' · ');
     healthBox(health, r);
+    hardwarePanel(health, r);
     const session = state.sessions.get(uuid);
     const online = r.status === 'online';
     const signature = [r.status, session?.id, hasMine(), consentText(r)].join('/');

@@ -266,6 +266,10 @@ def register(payload: RegisterRequest, request: Request, token: str = Depends(_b
                        VALUES (?, ?, ?, ?)""",
                     (cursor.lastrowid, name, local_port, 0),
                 )
+        connection.execute(
+            "UPDATE routers SET hardware=? WHERE uuid=?",
+            (payload.hardware.model_dump_json() if payload.hardware else None, str(payload.uuid)),
+        )
         sync_authorized_keys(settings.authorized_keys_file, _all_key_rows(connection))
 
     record_event(
@@ -322,6 +326,8 @@ def heartbeat(
         )
     with request.app.state.database.connect() as connection:
         updates = {"last_seen": now.isoformat(), "agent_version": payload.agent_version or ""}
+        if payload.hardware:
+            updates["hardware"] = payload.hardware.model_dump_json()
         updates["tunnel_diag"] = (
             payload.tunnel_diag.model_dump_json() if payload.tunnel_diag else None
         )

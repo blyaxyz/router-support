@@ -44,6 +44,13 @@ const { chromium } = require('playwright-core'),
       const r = {
         uuid: 'aa012345-ffff-0000-bbbb-102345678901',
         name: 'Office East',
+        hardware: {
+          cpu: 'MIPS 1004Kc',
+          soc: 'MT7621',
+          arch: 'mips',
+          packages: 'mipsel_24kc',
+          logical: 4,
+        },
         model: 'Archer C6',
         agent_version: '2026.12.26.2',
         agent_tag: 'v2026.12.26.4',
@@ -262,6 +269,29 @@ const { chromium } = require('playwright-core'),
         page.getByRole('button', { name: text, exact: true }).first().click();
 
       const card = page.locator('.router-card').filter({ hasText: r.name });
+      assert((await card.locator('.cpu-details').innerText()).includes('MT7621'));
+      await page.locator('#search').fill('mipsel_24kc');
+      assert(await card.isVisible());
+      await page.locator('#search').fill('aarch64');
+      assert((await card.count()) === 0);
+      await page.locator('#clear-filters').click();
+      await page.locator('.metric-offline').click();
+      assert((await page.locator('.router-card').count()) === 1);
+      await page.locator('.metric-total').click();
+      await page.evaluate(() => {
+        state.routers.push(
+          ...Array.from({ length: 47 }, (_, i) => ({
+            ...state.routers[0],
+            uuid: 'fixture-' + i,
+            name: 'Test ' + i,
+          }))
+        );
+        render();
+      });
+      await page.locator('#pages-top').getByText('9', { exact: true }).click();
+      assert((await page.locator('.router-card').count()) === 2);
+      await page.evaluate(async () => await loadRouters());
+      assert((await page.locator('.router-card').count()) === 3);
       r.status = 'degraded';
       r.tunnel_status = 'disconnected';
       r.tunnel_diag = { phase: 'running', reason: 'forward', port: 22001, attempts: 2, restarts: 1 };

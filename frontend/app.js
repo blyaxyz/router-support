@@ -63,8 +63,7 @@ function relativeTime(value) {
 
 const drafts = new Map();
 const labels = { online: 'Онлайн', degraded: 'Без SSH', offline: 'Офлайн' };
-const pageSize = 48;
-let visibleCount = pageSize;
+let fleetPage=1;
 let revision = 0;
 let loading = false;
 let changingSession = false;
@@ -81,6 +80,7 @@ function duration(start, end = Date.now()) {
 function groupName(router) {
   const key = byId('group').value;
   if (!key) return '';
+  if(key==='arch')return rArch(router)||'Не указано';
   if (key === 'status') return labels[router.status];
   return router[key] || 'Не указано';
 }
@@ -91,20 +91,20 @@ function selectRouters() {
   const sort = byId('sort').value;
   const rows = state.routers.filter(r=>(!status || r.status===status ||
       status==='updates'&&r.agent_update || status==='favorites'&&favorites.has(r.uuid)||
-      status==='issues'&&problem(r)) && matchesRouter(r,query));
+      status==='recent'&&recent.includes(r.uuid)||status==='sessions'&&state.sessions.has(r.uuid)||
+      status==='telemetry'&&r.status==='online'&&stale(r)||status==='issues'&&needsAttention(r)) && matchesRouter(r,query));
   rows.sort((a, b) => {
     const group = collator.compare(groupName(a), groupName(b));
     if (group) return group;
+    if(status==='recent')return recent.indexOf(a.uuid)-recent.indexOf(b.uuid)
+    if(sort==='health')return (a.health?.value??101)-(b.health?.value??101)||collator.compare(a.name,b.name)
     if (sort !== 'name') {
       const delta = Date.parse(a.last_seen) - Date.parse(b.last_seen);
       if (delta) return sort === 'recent' ? -delta : delta;
     }
     return collator.compare(a.name, b.name);
   });
-  const visible = rows.slice(0, visibleCount);
-  byId('summary-count').textContent = 'Показано ' + visible.length + ' из ' + rows.length;
-  byId('more').hidden = visible.length === rows.length;
-  return visible;
+  return fleetSlice(rows);
 }
 
 function notifyChanges(routers) {
@@ -113,7 +113,7 @@ function notifyChanges(routers) {
   if (!changes.length) return;
   const alert = byId('alerts');
   alert.hidden = false;
-  alert.querySelector('span').textContent = changes.map(r => r.name + ' · ' + labels[r.status]).join('  /  ');
+  alert.querySelector('span').textContent = (changes.length>3?'Изменений · '+changes.length+' / ':'')+changes.slice(0,3).map(r => r.name + ' · ' + labels[r.status]).join('  /  ');
 }
 
 const sshReasons = {
@@ -221,7 +221,7 @@ function render() {
     .map(item => item.querySelector('.uuid').textContent));
   const cards = document.createDocumentFragment();
   let group = '';
-  for (const router of filtered) {
+  for (const router of elements.routers.hidden?[]:filtered) {
     if (group !== groupName(router)) {
       group = groupName(router);
       const heading = document.createElement('h2');
@@ -232,6 +232,9 @@ function render() {
     const card = elements.template.content.cloneNode(true);
     card.querySelector('h2').textContent = router.name;
     decorateCard(card,router);
+    card.querySelector('.cpu-details').append(cpuSummary(router));
+    const name=card.querySelector('h2')
+    name.replaceChildren(action(router.name,()=>devicePage(router.uuid),'device-name'))
     card.querySelector('.model').textContent = router.model || 'Модель не определена';
     card.querySelector('.uuid').textContent = router.uuid;
     card.querySelector('.firmware').textContent = router.firmware || '—';
@@ -645,12 +648,12 @@ document.querySelector('#copy-install-command').addEventListener('click', async 
 });
 function resetPage() {
   rememberFilters();
-  visibleCount = pageSize;
+  fleetPage=1;
   render();
 }
 elements.search.addEventListener('input', resetPage);
 for (const id of ['filter', 'sort', 'group']) byId(id).onchange = resetPage;
-byId('more').onclick = () => { visibleCount += pageSize; render(); };
+
 byId('alerts').querySelector('button').onclick = () => { byId('alerts').hidden = true; };
 setInterval(() => {
   if (byId('auto').checked && !document.hidden && !loading && !changingSession &&

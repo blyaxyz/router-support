@@ -46,6 +46,7 @@ function matchesRouter(r, q) {
       r.uuid,
       r.name,
       r.model,
+      ...hardwareFields(r),
       r.mac_address,
       r.public_ip,
       r.ip_isp,
@@ -64,6 +65,7 @@ function matchesRouter(r, q) {
   );
 }
 function initDesk() {
+  initOverview();
   favorites = new Set(pref('favorites', []));
   recent = pref('recent', []);
   pinned = new Set(pref('pins', []));
@@ -107,7 +109,7 @@ function filterOverview(status) {
   byId('filter').value = status;
   elements.search.value = '';
   resetPage();
-  byId('summary-count').scrollIntoView({ block: 'center' });
+  byId('fleet-head').scrollIntoView({ block: 'start' });
 }
 async function loadDesk() {
   const [info, clients] = await Promise.all([
@@ -243,54 +245,7 @@ function renderDesk() {
     refreshTimers();
     break;
   }
-  const box = byId('priorities');
-  box.replaceChildren();
-  box.hidden = false;
-  incidentList(box);
-  if (desk.completed?.length) {
-    const t = desk.completed[0];
-    box.append(action('Задача #' + t.id + ' · ' + t.name + ' · ' + taskStates[t.status], tasksPage));
-  }
-  const issues = state.routers
-    .filter(problem)
-    .sort(
-      (a, b) =>
-        ['offline', 'degraded', 'online'].indexOf(a.status) -
-        ['offline', 'degraded', 'online'].indexOf(b.status)
-    );
-  const row = node('div', '', 'desk-row');
-  row.append(
-    action('Требуют внимания · ' + issues.length, () => filterOverview('issues')),
-    action('★ Избранные · ' + favorites.size, () => filterOverview('favorites'))
-  );
-  if (desk.failed) row.append(node('small', 'Некоторые данные не загрузились', 'stale'));
-  box.append(row);
-  for (const r of issues.slice(0, 3)) {
-    const issue = desk.alerts?.find((a) => a.uuid === r.uuid && !a.ended);
-    row.append(
-      action(
-        r.name +
-          ' · ' +
-          (issue?.label ||
-            (r.status !== 'online' ? labels[r.status] : stale(r) ? 'Нет свежих метрик' : 'Нагрузка')),
-        () => (r.status === 'online' ? devicePage(r.uuid) : showHistory(r))
-      )
-    );
-  }
-  const last = recent.map((id) => state.routers.find((r) => r.uuid === id)).filter(Boolean);
-  if (last.length) {
-    const line = node('div', '', 'desk-row');
-    line.append(node('small', 'Недавние'));
-    for (const r of last) line.append(action('↗ ' + r.name, () => devicePage(r.uuid)));
-    box.append(line);
-  }
-  if (desk.latest?.length) {
-    const line = node('div', '', 'desk-row');
-    line.append(node('small', 'Последние обращения'));
-    for (const t of desk.latest)
-      line.append(action('#' + t.id + ' · ' + t.client, () => ticketForm(t)));
-    box.append(line);
-  }
+  renderOverview();
 }
 let warnedSession;
 function refreshTimers() {

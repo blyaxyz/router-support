@@ -15,7 +15,7 @@ KEY_FILE="$CONFIG_DIR/id_router_support"
 KNOWN_HOSTS="/root/.ssh/known_hosts"
 TUNNEL_PID=""
 TUNNEL_CONNECTED="false"
-AGENT_VERSION="2026.12.27.4"
+AGENT_VERSION="2026.12.27.5"
 NOTIFIED_VERSION=""
 HTTP_RESPONSE=""
 
@@ -246,6 +246,25 @@ load_config() {
     fi
 }
 
+# Only public model identifiers. Never send the raw cpuinfo or device tree.
+hardware_info() {
+    arch="$(uname -m 2>/dev/null || :)"
+    soc="$(ubus call system board 2>/dev/null | jsonfilter -e '@.system' 2>/dev/null || :)"
+    cpu="$(awk -F: '
+        { key=$1; sub(/[ \t]+$/, "", key); val=$2; sub(/^[ \t]+/, "",val) }
+        key=="model name" || key=="cpu model" || key=="Processor" {if(!name) name=val}
+        key=="system type" || key=="Hardware" {if(!chip) chip=val}
+        END {print name ? name : chip}' /proc/cpuinfo 2>/dev/null || :)"
+    count="$(awk '/^processor[[:space:]]*:/ {n++} END {print n+0}' /proc/cpuinfo 2>/dev/null || :)"
+    pkg="$(awk -F= '/^DISTRIB_ARCH=/ {print $2;exit}' /etc/openwrt_release 2>/dev/null | tr -cd 'A-Za-z0-9._+-' || :)"
+    if [ -z "$pkg" ] && [ -r /etc/apk/arch ]; then pkg="$(head -n1 /etc/apk/arch 2>/dev/null || :)"; fi
+    case "$count" in ''|*[!0-9]*) count=0 ;; esac
+    [ "$count" -le 4096 ] || count=0
+    printf '{"cpu":"%s","soc":"%s","arch":"%s","packages":"%s","logical":%s}' \
+        "$(json_escape "$(printf '%s' "$cpu" | head -n1 | cut -c1-192)")" "$(json_escape "$(printf '%s' "$soc" | head -n1 | cut -c1-192)")" \
+        "$(json_escape "$(printf '%s' "$arch" | head -n1 | cut -c1-128)")" "$(json_escape "$(printf '%s' "$pkg" | head -n1 | cut -c1-128)")" "$count"
+}
+
 device_payload() {
     hostname_value="$(uci -q get system.@system[0].hostname || hostname || echo openwrt)"
     model_value="$(ubus call system board 2>/dev/null | jsonfilter -e '@.model' || true)"
@@ -254,14 +273,14 @@ device_payload() {
     ram_value="$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' /proc/meminfo)"
     public_key="$(dropbearkey -y -f "$KEY_FILE" 2>/dev/null | awk '/^ssh-(ed25519|rsa) / { print; exit }')"
     mac_value="$(device_mac_address)"
-    printf '{"uuid":"%s","hostname":"%s","model":"%s","firmware":"%s","ram_mb":%s,"mac_address":"%s","public_key":"%s","agent_protocol":2,"agent_version":"%s"}' \
+    printf '{"uuid":"%s","hostname":"%s","model":"%s","firmware":"%s","ram_mb":%s,"mac_address":"%s","public_key":"%s","agent_protocol":2,"agent_version":"%s","hardware":%s}' \
         "$(json_escape "$DEVICE_UUID")" \
         "$(json_escape "$hostname_value")" \
         "$(json_escape "$model_value")" \
         "$(json_escape "$firmware_value")" \
         "${ram_value:-1}" \
         "$(json_escape "$mac_value")" \
-        "$(json_escape "$public_key")" "$AGENT_VERSION"
+        "$(json_escape "$public_key")" "$AGENT_VERSION" "$(hardware_info)"
 }
 
 device_mac_address() {
@@ -632,14 +651,15 @@ heartbeat() {
         if [ "$approval_time" -gt "$(( $(date +%s) - 600 ))" ]; then approved=true; fi
     fi
     read_tunnel_status
-    extra=""
+    if [ -z "${HARDWARE_JSON:-}" ]; then HARDWARE_JSON="$(hardware_info)"; fi
+    extra=",\"hardware\":$HARDWARE_JSON"
     approved_job=""
     if [ -s "$CONFIG_DIR/reboot-approval" ] && [ -f /tmp/router-support-reboot-active ]; then
         read -r job_id job_end < "$CONFIG_DIR/reboot-approval" || return 1
         case "$job_id" in ''|*[!0-9]*) return 1 ;; esac
         if [ "$(cut -d. -f1 /proc/uptime)" -lt "$job_end" ]; then
             approved_job="$job_id"
-            extra=",\"approved_reboot\":$job_id"
+            extra="$extra,\"approved_reboot\":$job_id"
         fi
     fi
     if [ -f "$CONFIG_DIR/network-result" ]; then

@@ -188,6 +188,7 @@ class Database:
                 "ip_lookup_at": "TEXT",
                 "agent_protocol": "INTEGER NOT NULL DEFAULT 0",
                 "agent_version": "TEXT NOT NULL DEFAULT ''",
+                "hardware": "TEXT",
                 "tunnel_diag": "TEXT",
             }
             for column, definition in migrations.items():

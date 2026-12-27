@@ -165,6 +165,35 @@ def evaluate(manager):
             logging.getLogger("uvicorn.error").warning("Local notification delivery failed")
 
 
+def fleet_history(db, scope, now):
+    """Hourly counts of known states, including the last transition before the window."""
+    start = now - 24 * 3600
+    samples = db.execute(
+        """SELECT a.router_id,unixepoch(a.observed_at),a.status
+      FROM routers r JOIN availability a ON a.router_id=r.id
+      WHERE (? IS NULL OR r.uuid=?) AND unixepoch(a.observed_at) IS NOT NULL
+      AND a.status IN ('online','degraded','offline') AND a.id>=coalesce((
+        SELECT id FROM availability p WHERE p.router_id=r.id AND p.observed_at<=?
+        ORDER BY p.id DESC LIMIT 1),0)
+      ORDER BY a.observed_at,a.id""",
+        (scope, scope, datetime.fromtimestamp(start, UTC).isoformat()),
+    )
+    event = next(samples, None)
+    known = {}
+    counts = dict(online=0, degraded=0, offline=0)
+    history = []
+    for stamp in range(start, now, 3600):
+        while event and event[1] <= stamp:
+            rid, _, status = event
+            if rid in known:
+                counts[known[rid]] -= 1
+            known[rid] = status
+            counts[status] += 1
+            event = next(samples, None)
+        history.append(dict(stamp=stamp, total=len(known), **counts))
+    return history
+
+
 @router.get("/desk")
 def desk_status(request: Request):
     actor = request.state.actor
@@ -183,11 +212,19 @@ def desk_status(request: Request):
             (int(time.time()), scope, scope),
         )
         latest = []
+        open_count = None
         if actor["role"] != "observer" and not scope:
+            open_count = db.execute(
+                "SELECT COUNT(*) FROM cases WHERE state NOT IN ('closed','resolved')"
+            ).fetchone()[0]
             latest = [
                 dict(r)
                 for r in db.execute(
-                    "SELECT t.*,c.name AS client FROM cases t JOIN clients c ON c.id=t.client_id ORDER BY t.id DESC LIMIT 3"
+                    """SELECT t.*,c.name AS client FROM cases t JOIN clients c ON c.id=t.client_id
+                    WHERE t.state NOT IN ('closed','resolved')
+                    ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+                    t.assignee=? DESC,t.id DESC LIMIT 3""",
+                    (actor["name"],),
                 )
             ]
         from backend.services.insights import incidents
@@ -217,13 +254,27 @@ def desk_status(request: Request):
                 dict(x)
                 for x in db.execute(
                     """SELECT t.id,r.name,t.status,t.changed FROM tasks t JOIN routers r ON r.id=t.router_id
-            WHERE t.actor=? AND (? IS NULL OR r.uuid=?) AND t.changed>unixepoch()-300 AND t.status NOT IN ('running','queued','owner')
+            WHERE t.actor=? AND (? IS NULL OR r.uuid=?) AND t.changed>unixepoch()-300 AND t.status NOT IN ('running','queued','owner','waiting','sent')
             ORDER BY t.changed DESC LIMIT 10""",
                     (actor["name"], scope, scope),
                 )
             ]
         )
         return {
+            "fleet_history": fleet_history(db, scope, int(time.time())),
+            "open_count": open_count,
+            "work": [
+                dict(row)
+                for row in db.execute(
+                    """SELECT t.id,r.uuid,r.name,t.kind,t.status,t.due,t.deadline
+                    FROM tasks t JOIN routers r ON r.id=t.router_id WHERE t.actor=? AND (? IS NULL OR r.uuid=?)
+                    AND t.status IN ('waiting','running','owner','queued','sent')
+                    ORDER BY t.status='waiting' DESC,t.status='running' DESC,t.due LIMIT 4""",
+                    (actor["name"], scope, scope),
+                )
+            ]
+            if actor["role"] != "observer"
+            else [],
             "completed": completed,
             "incidents": clusters,
             "latest": latest,

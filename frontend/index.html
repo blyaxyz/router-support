@@ -17,16 +17,13 @@
     <button class="secondary" id="theme">Сменить тему</button>
     <button class="secondary" id="signout">Выйти</button>
   </aside>
-  <header class="hero">
-    <div class="brand-block">
-      <div class="brand-mark" aria-hidden="true"><span></span></div>
-      <div>
-        <p class="eyebrow">Центр управления сетью</p>
-        <h1>Router <span>Support</span></h1>
-        <p class="hero-copy">Удалённая диагностика и обслуживание OpenWrt в одном защищённом пространстве.</p>
-      </div>
-    </div>
-    <details class="connection-token glass-panel"><summary>Добавить устройство</summary><div aria-live="polite">
+  <main>
+    <div class="desk-bar">
+      <div class="overview-title"><h1 class="hero">Обзор сети</h1><span id="sync" role="status"></span></div>
+      <button class="secondary" id="desk-search" title="Поиск по устройствам">Поиск · Ctrl K</button>
+      <button id="refresh" class="secondary" aria-label="Обновить" title="Обновить данные">↻</button>
+      <button class="secondary" id="inbox">Уведомления</button>
+    <details class="connection-token glass-panel"><summary>＋ Добавить устройство</summary><div aria-live="polite">
       <div class="panel-kicker"><span class="live-dot"></span>Сервер готов к подключениям</div>
       <div class="connection-row">
         <span class="connection-label">Сервер SSH</span>
@@ -44,9 +41,7 @@
         <button id="logout" class="secondary subtle" type="button">Выйти</button>
       </div>
     </div></details>
-  </header>
-  <main>
-    <div class="desk-bar"><span id="sync" role="status"></span><button class="secondary" id="desk-search">Поиск · Ctrl K</button><button class="secondary" id="inbox">Уведомления</button></div>
+    </div>
     <div id="expiring" class="stale" role="alert" hidden>Поддержка завершится менее чем через 5 минут.</div>
     <div id="on-duty" hidden></div>
     <div id="workspace" hidden></div>
@@ -57,32 +52,42 @@
       <article class="metric metric-degraded"><div class="metric-icon">◒</div><div><span id="degraded">—</span><small>Без SSH-туннеля</small></div></article>
       <article class="metric metric-offline"><div class="metric-icon">○</div><div><span id="offline">—</span><small>Офлайн</small></div></article>
     </section>
+    <div id="cluster-list"></div>
+    <section id="priorities" aria-label="Рабочая сводка">
+      <section id="triage" class="glass-panel"></section>
+      <section class="glass-panel shift-panel"><div id="shift"></div>
     <section id="release-bar" class="glass-panel">
       <span id="release-summary" role="status">Сведения о релизах…</span>
       <button id="open-updates" class="secondary">Обновления</button>
     </section>
-    <section id="priorities" class="glass-panel" hidden></section>
+      </section>
+    </section>
+    <div class="fleet-head" id="fleet-head"><h2>Роутеры</h2><nav id="shortcuts" aria-label="Быстрые фильтры"></nav>
+      <label><input id="auto" type="checkbox" checked> Автообновление · 30 с</label>
+    </div>
     <section class="toolbar glass-panel">
-      <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Клиент, телефон, адрес, IP, MAC, UUID…"></label>
+      <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Роутер, клиент, IP, процессор, архитектура…"></label>
       <select id="filter" aria-label="Статус">
         <option value="">Все статусы</option><option value="online">Онлайн</option>
         <option value="degraded">Без SSH</option><option value="offline">Офлайн</option>
+        <option value="recent">Недавние</option><option value="sessions">Активные сессии</option><option value="telemetry">Нет свежих метрик</option>
         <option value="favorites">Избранные</option><option value="issues">Требуют внимания</option><option value="updates">Есть обновление</option>
       </select>
       <select id="sort" aria-label="Сортировка">
         <option value="name">По имени</option><option value="recent">Недавно на связи</option>
-        <option value="oldest">Давно без связи</option>
+        <option value="health">Сначала низкая оценка</option><option value="oldest">Давно без связи</option>
       </select>
       <select id="group" aria-label="Группировка">
         <option value="">Без группировки</option><option value="status">По статусу</option>
-        <option value="model">По модели</option><option value="ip_city">По городу</option>
+        <option value="arch">По архитектуре</option><option value="model">По модели</option><option value="ip_city">По городу</option>
       </select>
       <button id="view" class="secondary">Таблица</button>
-      <button id="refresh" class="secondary">↻&nbsp; Обновить</button>
+
     </section>
     <div class="sync-row">
       <span id="summary-count"></span>
-      <label><input id="auto" type="checkbox" checked> Обновлять каждые 30 с</label>
+      <button class="secondary" id="clear-filters" hidden>Сбросить фильтры</button>
+      <nav class="session-nav home-pages" id="pages-top" aria-label="Страницы роутеров"></nav>
     </div>
     <div id="alerts" role="status" hidden><span></span><button class="secondary">Скрыть</button></div>
     <p id="message" class="message" role="status"></p>
@@ -96,7 +101,7 @@
     </section>
     <div id="table" hidden></div>
     <section id="routers" class="grid" aria-live="polite"></section>
-    <button id="more" class="secondary" hidden>Показать ещё</button>
+    <nav id="pages-bottom" class="session-nav home-pages" aria-label="Страницы списка"></nav>
     </div>
   </main>
   <template id="router-card">
@@ -105,6 +110,7 @@
         <div><div class="title-line"><h2></h2><button class="rename" title="Изменить hostname">✎</button></div><p class="model"></p></div>
         <button type="button" class="status connection-status"></button>
       </div>
+      <div class="cpu-details"></div>
       <div class="agent-panel">
         <div><small>Router Support</small><strong class="agent-version"></strong></div>
         <div class="agent-offer"><span class="agent-state"></span><button class="agent-update" hidden></button></div>
@@ -255,6 +261,7 @@
   <script src="/workspace.js" defer></script>
   <script src="/journal.js" defer></script>
   <script src="/operations.js" defer></script>
+  <script src="/overview.js" defer></script>
   <script src="/desk.js" defer></script>
   <script src="/app.js" defer></script>
 </body>

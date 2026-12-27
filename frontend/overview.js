@@ -1,0 +1,262 @@
+function hardwareFields(r) {
+  const h = r.hardware || {};
+  return [h.cpu, h.soc, h.arch, h.packages];
+}
+function hardwareName(r) {
+  const { cpu, soc } = r.hardware || {};
+  return cpu?.includes(soc)
+    ? cpu
+    : soc && cpu && !soc.includes(cpu)
+      ? soc + ' · ' + cpu
+      : soc || cpu || '';
+}
+const rArch = (r) => r.hardware?.arch || '';
+function cpuSummary(r) {
+  const h = r.hardware || {};
+  const line = node(
+    'span',
+    [hardwareName(r), h.arch, h.logical && h.logical + ' лог. CPU'].filter(Boolean).join(' · ') ||
+      'Нет данных о процессоре'
+  );
+  line.title = [line.textContent, h.packages && 'Пакеты OpenWrt · ' + h.packages]
+    .filter(Boolean)
+    .join('\n');
+  return line;
+}
+function hardwarePanel(container, r) {
+  const h = r.hardware || {};
+  const grid = node('dl', '', 'hardware-grid');
+  for (const [label, value] of [
+    ['Процессор', h.cpu],
+    ['Система на кристалле', h.soc],
+    ['Логических CPU', h.logical],
+    ['Архитектура ядра', h.arch],
+    ['Пакеты OpenWrt', h.packages],
+  ]) {
+    const pair = node('div');
+    pair.append(node('dt', label), node('dd', value || 'Нет данных'));
+    grid.append(pair);
+  }
+  container.append(grid);
+}
+function initOverview() {
+  const menu = document.querySelector('.connection-token');
+  document.addEventListener('click', (e) => {
+    if (!menu.contains(e.target)) menu.open = false;
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && menu.open) {
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
+  });
+  byId('clear-filters').onclick = () => {
+    byId('sort').value = 'name';
+    byId('group').value = '';
+    filterOverview('');
+  };
+}
+function fleetSlice(rows) {
+  const size = byId('table').hidden ? 6 : 25;
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  fleetPage = Math.min(fleetPage, pages);
+  const start = (fleetPage - 1) * size;
+  byId('summary-count').textContent = rows.length
+    ? start + 1 + '–' + Math.min(start + size, rows.length) + ' из ' + rows.length
+    : 'Нет устройств по выбранным условиям';
+  byId('clear-filters').hidden =
+    !elements.search.value &&
+    !byId('filter').value &&
+    !byId('group').value &&
+    byId('sort').value === 'name';
+  for (const id of ['pages-top', 'pages-bottom']) {
+    const nav = byId(id);
+    pageLinks(nav, fleetPage, pages, (n) => {
+      fleetPage = n;
+      render();
+      byId('fleet-head').scrollIntoView();
+    });
+    for (const b of nav.querySelectorAll('[aria-label]'))
+      b.setAttribute('aria-label', b.getAttribute('aria-label') + ' роутеров');
+  }
+  return rows.slice(start, start + size);
+}
+function trend(key, value, total) {
+  const metric = byId(key).closest('article');
+  metric.setAttribute('aria-pressed', String(byId('filter').value === (key === 'total' ? '' : key)));
+  const history = desk.fleet_history || [];
+  const values = history.map((p) => (p.total ? p[key] : null)).concat(value);
+  const known = values.filter((v) => v != null);
+  const side = node('div', '', 'trend');
+  metric.querySelector('.trend')?.remove();
+  metric.append(side);
+  if (known.length > 1) {
+    const low = Math.min(...known),
+      high = Math.max(...known);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 80 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    const d = values
+      .map((v, i) =>
+        v == null
+          ? ''
+          : (values[i - 1] == null ? 'M' : 'L') +
+            (80 * i) / history.length +
+            ' ' +
+            (high === low ? 12 : 22 - (20 * (v - low)) / (high - low))
+      )
+      .join(' ');
+    path.setAttribute('d', d);
+    svg.append(path);
+    side.append(svg);
+    metric.title =
+      'За сутки по известным состояниям · от ' + low + ' до ' + high + ' · точек ' + known.length;
+  } else metric.title = '';
+  side.append(
+    node(
+      'small',
+      key === 'total'
+        ? known.length > 1
+          ? '24 ч'
+          : ''
+        : total
+          ? ((100 * value) / total).toLocaleString('ru', { maximumFractionDigits: 1 }) + ' %'
+          : ''
+    )
+  );
+}
+function issueReason(r) {
+  if (r.status !== 'online') return labels[r.status];
+  const alert = desk.alerts?.find((a) => a.uuid === r.uuid && !a.ended);
+  if (alert) return alert.label;
+  if (stale(r)) return 'Нет свежих метрик';
+  return Object.entries({
+    cpu: 'Загрузка CPU',
+    ram: 'Мало памяти',
+    temp: 'Температура',
+    loss: 'Потери пакетов',
+  })
+    .filter(([k]) => readingClass(r, k) === 'stale')
+    .map(([, v]) => v)
+    .join(', ');
+}
+function renderTriage() {
+  const box = byId('triage');
+  const order = { offline: 0, degraded: 1, online: 2 };
+  const issues = state.routers
+    .filter(needsAttention)
+    .sort(
+      (a, b) => order[a.status] - order[b.status] || Date.parse(a.last_seen) - Date.parse(b.last_seen)
+    );
+  const head = node('div', '', 'overview-heading');
+  head.append(node('h2', 'Требуют внимания'), node('b', issues.length));
+  if (issues.length) head.append(action('Все →', () => filterOverview('issues'), 'text-link'));
+  box.replaceChildren(head);
+  if (desk.failed) box.append(node('small', 'Часть данных недоступна', 'stale'));
+  if (!issues.length)
+    box.append(
+      node(
+        'p',
+        !state.routers.length
+          ? 'Добавьте устройство, чтобы видеть его состояние.'
+          : desk.failed
+            ? 'Проверьте связь с сервером.'
+            : 'Нет проблем вне режима обслуживания.',
+        'quiet'
+      )
+    );
+  for (const r of issues.slice(0, 3)) {
+    const row = node('div', '', 'issue-row ' + r.status);
+    const label = action('', () => devicePage(r.uuid), 'issue-label');
+    label.append(
+      node('strong', r.name),
+      node('small', [customerFor(r)?.name, r.public_ip].filter(Boolean).join(' · ') || r.model)
+    );
+    const reason = node('div', '', 'issue-reason');
+    reason.append(node('strong', issueReason(r)));
+    const alert = desk.alerts?.find((a) => a.uuid === r.uuid && !a.ended && a.kind === r.status);
+    if (r.status !== 'online' && r.status_since) reason.append(node('small', duration(r.status_since)));
+    else if (alert?.started) reason.append(node('small', 'С ' + readableTime(alert.started)));
+    else if (r.status === 'offline' && r.last_seen)
+      reason.append(node('small', relativeTime(r.last_seen)));
+    row.append(
+      label,
+      reason,
+      r.status === 'online'
+        ? action('Метрики', () => devicePage(r.uuid, 'charts'))
+        : action('История', () => showHistory(r))
+    );
+    box.append(row);
+  }
+}
+function renderShift() {
+  const box = byId('shift');
+  box.replaceChildren(node('h2', 'В работе'));
+  function link(name, detail, fn) {
+    const b = action('', fn, 'work-link');
+    b.append(node('span', name), node('strong', detail));
+    b.title = detail;
+    box.append(b);
+  }
+  if (operator()) {
+    const t = desk.work?.[0] || desk.completed?.[0];
+    link(
+      'Мои задачи',
+      t
+        ? '#' + t.id + ' · ' + t.name + ' · ' + (taskStates[t.status] || t.status)
+        : desk.failed
+          ? 'Проверить'
+          : 'Нет активных',
+      tasksPage
+    );
+    if (canCustomers()) {
+      const ticket = desk.latest?.[0];
+      link(
+        'Заявки' + (desk.open_count != null ? ' · ' + desk.open_count : ''),
+        ticket
+          ? (ticket.priority === 'urgent' ? 'Срочно · ' : '') + '#' + ticket.id + ' · ' + ticket.client
+          : desk.failed
+            ? 'Проверить'
+            : 'Нет открытых',
+        ticket ? () => ticketForm(ticket, loadRouters) : ticketsPage
+      );
+    }
+  }
+  link(
+    'Сессии',
+    state.sessions.size ? 'Активных · ' + state.sessions.size : 'Нет активных',
+    sessionsPage
+  );
+}
+const needsAttention = (r) => !(desk.muted?.[r.uuid] > sec()) && problem(r);
+function renderOverview() {
+  const table = !byId('table').hidden;
+  byId('overview').classList.toggle('table-mode', table);
+  const routers = state.routers;
+  for (const key of ['total', 'online', 'degraded', 'offline'])
+    trend(
+      key,
+      key === 'total' ? routers.length : routers.filter((r) => r.status === key).length,
+      routers.length
+    );
+  const clusters = byId('cluster-list');
+  clusters.replaceChildren();
+  if (!table) {
+    incidentList(clusters);
+    renderTriage();
+    renderShift();
+  }
+  const shortcuts = byId('shortcuts');
+  shortcuts.replaceChildren();
+  for (const [key, text] of [
+    ['', 'Все'],
+    ['favorites', '★ Избранные'],
+    ['recent', 'Недавние'],
+    ['updates', 'Есть обновление'],
+  ]) {
+    const b = action(text, () => filterOverview(key), 'secondary');
+    b.setAttribute('aria-pressed', String(byId('filter').value === key));
+    shortcuts.append(b);
+  }
+}
