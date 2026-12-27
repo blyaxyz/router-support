@@ -6,6 +6,7 @@ test:
 lint:
 	shellcheck bootstrap-server.sh bootstrap-openwrt.sh openwrt-agent/*.sh openwrt-agent/files/router-support openwrt-agent/files/router-support.init deploy/*.sh deploy/routersupport-server scripts/*.sh
 	node --check frontend/app.js
+	node --check frontend/desk.js
 	node --check frontend/journal.js
 	node --check frontend/workspace.js
 	node --check frontend/support.js

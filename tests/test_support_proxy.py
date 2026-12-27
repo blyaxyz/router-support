@@ -615,3 +615,25 @@ def test_service_proxy_never_dials_an_unusable_service_port(tmp_path):
     start = next(message for message in sent if message["type"] == "http.response.start")
     assert start["status"] == 502
     assert client.calls == []
+
+
+def test_parallel_services_keep_each_browser_on_its_own_router(tmp_path):
+    settings_object = settings(tmp_path)
+    app = create_app(settings_object)
+    base = f"https://web.{DOMAIN}"
+    with TestClient(app, base_url=base, client=("127.0.0.1", 50000)) as browser:
+        db = app.state.database
+        session_row(db, settings_object)
+        with db.connect() as conn:
+            conn.execute("""INSERT INTO routers(uuid,name,ssh_port,public_key,token_digest,created_at,last_seen)
+                SELECT 'second','router-2',22002,public_key,token_digest,created_at,last_seen FROM routers WHERE id=1""")
+            conn.execute("""INSERT INTO support_sessions(router_id,started_at,expires_at,status,token_digest,web_port,v2raya_port,nfqws2_port)
+                SELECT 2,started_at,expires_at,status,?,31011,31012,31013 FROM support_sessions WHERE id=1""",
+                (token_digest("second-test-session",settings_object.device_token_pepper),))
+        url="/_router_support/auth"
+        assert browser.post(url,json={"token":SESSION_TOKEN}).status_code==200
+        assert browser.post(url,json={"token":"second-test-session"}).status_code==409
+        other=TestClient(app,base_url=base,client=("127.0.0.1",50001))
+        assert other.post(url,json={"token":"second-test-session"}).status_code==200
+        assert other.post(url,json={"token":SESSION_TOKEN}).status_code==409
+        other.close()

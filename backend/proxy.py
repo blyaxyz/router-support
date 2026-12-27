@@ -144,7 +144,7 @@ AUTH_PAGE = """<!doctype html><meta charset=utf-8><title>Подключение<
 <p id=s>Проверка доступа…</p><script>
 const token=location.hash.slice(1);fetch('/_router_support/auth',{method:'POST',
 headers:{'content-type':'application/json'},body:JSON.stringify({token})})
-.then(r=>{if(!r.ok)throw Error('Доступ запрещён');location.replace('/')})
+.then(r=>{if(r.status===409)throw Error('В этом браузере уже открыто другое устройство. Используйте отдельный профиль.');if(!r.ok)throw Error('Доступ запрещён');location.replace('/')})
 .catch(e=>document.querySelector('#s').textContent=e.message);
 </script></body>"""
 
@@ -231,7 +231,7 @@ class SupportProxyMiddleware:
                 token = ""
             token_session = self._session_for_token(token)
             if not token_session or (
-                session is not None and token_session["id"] != session["id"]
+                router_id_text and (session is None or token_session["id"] != session["id"])
             ):
                 if limiter is not None:
                     limiter.record_failure(str(client_ip))
@@ -241,6 +241,10 @@ class SupportProxyMiddleware:
                 return
             if limiter is not None:
                 limiter.record_success(str(client_ip))
+            previous=self._session_for_token(request.cookies.get("rs_access",""))
+            if previous and previous["id"]!=token_session["id"]:
+                await JSONResponse({"detail":"В этом браузере уже открыто другое устройство"},status_code=409)(scope,receive,send)
+                return
             response = JSONResponse({"ok": True})
             response.set_cookie(
                 "rs_access", token, httponly=True, secure=True, samesite="lax",
@@ -252,7 +256,7 @@ class SupportProxyMiddleware:
         token = request.cookies.get("rs_access", "")
         token_session = self._session_for_token(token)
         if not token_session or (
-            session is not None and token_session["id"] != session["id"]
+            router_id_text and (session is None or token_session["id"] != session["id"])
         ):
             await Response("Support authorization required", status_code=401)(scope, receive, send)
             return
@@ -319,7 +323,7 @@ class SupportProxyMiddleware:
             cookie_value(cookie_header, "rs_access")
         )
         if not token_session or (
-            session is not None and token_session["id"] != session["id"]
+            router_id_text and (session is None or token_session["id"] != session["id"])
         ):
             await websocket.close(code=4401)
             return

@@ -28,6 +28,8 @@ echo '--- System ---'
 uptime
 free
 df -h /overlay /tmp
+echo '--- Clock ---'
+date +%s
 echo '--- Services ---'
 for s in dnsmasq dropbear uhttpd v2raya nfqws2; do
     if pidof "$s" >/dev/null; then echo "$s running"; else echo "$s stopped"; fi

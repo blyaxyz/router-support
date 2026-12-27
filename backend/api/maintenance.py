@@ -1,5 +1,7 @@
 import difflib
 import io
+import json
+import re
 import socket
 import ssl
 import tarfile
@@ -10,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from backend.auth import require_engineer
+from backend.event_log import record_event
 from backend.services.maintenance import DIAGNOSTICS, redact, remote, snapshot, unpack
 from backend.vault import vault
 
@@ -33,10 +36,42 @@ def diagnose(router_uuid: str, request: Request):
     output = remote(request.app.state.session_manager, router_uuid, DIAGNOSTICS)
     text = redact(output[:32000].decode(errors="replace"))
     with request.app.state.database.connect() as db:
+        summary = ["SSH — соединение установлено"]
+        clock = re.search(r"--- Clock ---\n(\d+)", text)
+        if clock:
+            summary.append(
+                "Время — "
+                + (
+                    "расхождение менее минуты"
+                    if abs(time.time() - int(clock.group(1))) < 60
+                    else "проверьте синхронизацию часов"
+                )
+            )
+        sample = db.execute(
+            """SELECT r.ram_mb,s.data,s.stamp,r.id FROM routers r LEFT JOIN samples s ON s.router_id=r.id
+            WHERE r.uuid=? ORDER BY s.stamp DESC LIMIT 1""",
+            (router_uuid,),
+        ).fetchone()
+        if sample:
+            if sample["stamp"] and time.time() - sample["stamp"] < 300:
+                metrics = json.loads(sample["data"])
+                if sample["ram_mb"] and "ram" in metrics:
+                    free = max(0, 100 - round(100 * metrics["ram"] / sample["ram_mb"]))
+                    summary.append(
+                        f"Свободно памяти — {free}%"
+                        + (" · проверьте нагрузку" if free < 10 else "")
+                    )
+                if "temp" in metrics:
+                    summary.append(f"Температура — {metrics['temp']} °C")
+            if db.execute(
+                "SELECT 1 FROM snapshots WHERE router_id=? AND stamp>?",
+                (sample["id"], int(time.time()) - 86400),
+            ).fetchone():
+                summary.append("Конфигурация сохранена за последние сутки")
         db.execute(
-            """INSERT INTO reports(router_id,stamp,actor,report)
-            SELECT id,?,?,? FROM routers WHERE uuid=?""",
-            (int(time.time()), request.state.actor["name"], text, router_uuid),
+            """INSERT INTO reports(router_id,stamp,actor,report,summary)
+            SELECT id,?,?,?,? FROM routers WHERE uuid=?""",
+            (int(time.time()), request.state.actor["name"], text, json.dumps(summary), router_uuid),
         )
         db.execute(
             """DELETE FROM reports WHERE router_id=(SELECT id FROM routers WHERE uuid=?)
@@ -51,9 +86,9 @@ def diagnose(router_uuid: str, request: Request):
 def reports(router_uuid: str, request: Request):
     with request.app.state.database.connect() as db:
         return [
-            dict(row)
+            {**dict(row), "summary": json.loads(row["summary"] or "[]")}
             for row in db.execute(
-                """SELECT stamp,actor,report FROM reports
+                """SELECT id,stamp,actor,report,summary FROM reports
                   WHERE router_id=(SELECT id FROM routers WHERE uuid=?) ORDER BY id DESC""",
                 (router_uuid,),
             )
@@ -75,11 +110,16 @@ def snapshots(router_uuid: str, request: Request):
 
 @router.post("/routers/{router_uuid}/backups")
 def backup(router_uuid: str, request: Request):
-    return {
-        "id": snapshot(
+    try:
+        ident = snapshot(
             request.app.state.session_manager, router_uuid, request.state.actor["name"], "Вручную"
         )
-    }
+    except HTTPException as error:
+        record_event(
+            request.app.state.database, "warning", "backup", str(error.detail), router_uuid
+        )
+        raise
+    return {"id": ident}
 
 
 def load(request, uuid, ident):

@@ -126,11 +126,16 @@ READ = {
     "list_sessions",
     "list_pending_connections",
     "status",
+    "desk_status",
+    "reliability",
     "telemetry",
     "reports",
 }
 WORK = {
     "start_support",
+    "extend_support",
+    "remove_upload",
+    "transfer_progress",
     "stop_support",
     "create_terminal_ticket",
     "upload",
@@ -143,7 +148,15 @@ WORK = {
     "compare",
     "rename_router",
 }
-GLOBAL = {"customers", "save_customer", "add_case", "customer_cases"}
+GLOBAL = {
+    "customers",
+    "save_customer",
+    "add_case",
+    "customer_cases",
+    "ticket_list",
+    "edit_case",
+    "accept_alert",
+}
 
 
 def authorize(request, actor):
@@ -157,10 +170,24 @@ def authorize(request, actor):
         if not allowed or (scope and uuid and scope != uuid):
             raise HTTPException(403, "Недостаточно прав")
     with request.app.state.database.connect() as db:
-        if action == "stop_support" or (
+        if action in {"stop_support", "restore"} or (
             action in WORK
             and action not in {"start_support", "update_router_notes"}
-            and role != "admin"
+            and (
+                role != "admin"
+                or action
+                in {
+                    "create_terminal_ticket",
+                    "upload",
+                    "download",
+                    "files",
+                    "remove_upload",
+                    "transfer_progress",
+                    "extend_support",
+                    "diagnose",
+                    "backup",
+                }
+            )
         ):
             row = db.execute(
                 """SELECT r.uuid,o.actor FROM support_sessions s
@@ -168,7 +195,7 @@ def authorize(request, actor):
                 WHERE s.status='active' AND (s.id=? OR r.uuid=?)""",
                 (request.path_params.get("session_id"), uuid),
             ).fetchone()
-            if role != "admin" and (
+            if (role != "admin" or (action != "stop_support" and row and row["actor"])) and (
                 not row or row["actor"] != actor["name"] or (scope and scope != row["uuid"])
             ):
                 raise HTTPException(403, "Требуется ваша сессия поддержки")

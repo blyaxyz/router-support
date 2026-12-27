@@ -89,11 +89,9 @@ function selectRouters() {
   const query = elements.search.value.trim().toLowerCase();
   const status = byId('filter').value;
   const sort = byId('sort').value;
-  const rows = state.routers.filter(router =>
-    (!status || router.status === status || (status === 'updates' && router.agent_update)) &&
-    (!query || [router.uuid, router.name, router.model, router.mac_address, router.public_ip,
-      router.ip_isp, router.ip_city, router.notes, drafts.get(router.uuid)]
-      .some(value => value?.toLowerCase().includes(query))));
+  const rows = state.routers.filter(r=>(!status || r.status===status ||
+      status==='updates'&&r.agent_update || status==='favorites'&&favorites.has(r.uuid)||
+      status==='issues'&&problem(r)) && matchesRouter(r,query));
   rows.sort((a, b) => {
     const group = collator.compare(groupName(a), groupName(b));
     if (group) return group;
@@ -172,21 +170,22 @@ function renderConnection(router) {
   if (problem) box.append(node('p',explainTunnel(router.tunnel_diag,router.ssh_port)));
 }
 
-async function showHistory(router) {
+async function showHistory(router,refresh=false) {
   const dialog = byId('history-dialog');
   dialog.querySelector('strong').textContent = 'История связи · ' + router.name;
   const list = byId('history-list');
+  dialog.dataset.observed=router.status_since+'|'+router.status;
   renderConnection(router);
   byId('history-journal').hidden = !admin();
   byId('history-journal').onclick = () => openJournal(router.uuid);
-  list.textContent = 'Загрузка…';
-  dialog.showModal();
+  if(!refresh){list.textContent='Загрузка…';dialog.showModal();}
+  const serial=++historySerial;
   const requestId = dialog.dataset.uuid = router.uuid;
   try {
     const response = requireAccess(await fetch(`/api/routers/${router.uuid}/availability`));
     if (!response.ok) throw new Error('Не удалось загрузить историю');
     const events = await response.json();
-    if (dialog.dataset.uuid !== requestId) return;
+    if (dialog.dataset.uuid !== requestId || serial!==historySerial) return;
     list.textContent = events.length ? 'По проверкам каждые 30 с' : 'Ожидается первая проверка';
     events.forEach((event, index) => {
       const row = document.createElement('div');
@@ -195,7 +194,7 @@ async function showHistory(router) {
       badge.textContent = labels[event.status];
       const end = index ? Date.parse(events[index - 1].observed_at) : Date.now();
       row.append(new Date(event.observed_at).toLocaleString('ru'), badge,
-        duration(event.observed_at, end) + (index ? '' : ' · сейчас'));
+        duration(event.observed_at, end) + (index ? '' : event.status===router.status?' · сейчас':' · последняя проверка'));
       if (event.status === 'degraded') {
         const detail = node('details');
         detail.append(node('summary','Сведения о сбое'),node('p',event.tunnel_diag
@@ -206,12 +205,13 @@ async function showHistory(router) {
       list.append(row);
     });
   } catch (error) {
-    if (dialog.dataset.uuid === requestId) list.textContent = error.message;
+    if (dialog.dataset.uuid === requestId&&serial===historySerial) list.textContent = error.message;
   }
 }
 
 function render() {
   renderPendingConnections();
+  renderDesk();
   const filtered = selectRouters();
   const expanded = new Set([...elements.routers.querySelectorAll('.device-extra[open]')]
     .map(item => item.querySelector('.uuid').textContent));
@@ -227,6 +227,7 @@ function render() {
     }
     const card = elements.template.content.cloneNode(true);
     card.querySelector('h2').textContent = router.name;
+    decorateCard(card,router);
     card.querySelector('.model').textContent = router.model || 'Модель не определена';
     card.querySelector('.uuid').textContent = router.uuid;
     card.querySelector('.firmware').textContent = router.firmware || '—';
@@ -285,20 +286,28 @@ function render() {
     card.querySelector('.delete-router').addEventListener('click', () => deleteRouter(router));
     const button = card.querySelector('.support-button');
     const session = state.sessions.get(router.uuid);
-    const anotherSessionActive = !session && state.sessions.size > 0;
+    const anotherSessionActive = !session && hasMine();
     button.disabled = !session && (router.status !== 'online' || anotherSessionActive);
+    if(!session&&router.consent&&router.approved<=sec()){
+      button.disabled=true;button.title='Ожидается согласие владельца';
+    }
     if (anotherSessionActive) {
       button.title = 'Сначала завершите текущую сессию поддержки';
     }
     button.textContent = session
       ? (session.external ? 'Завершить занятую сессию' : 'Завершить поддержку')
       : 'Начать поддержку →';
-    button.addEventListener('click', () => toggleSupport(router.uuid, button));
+    if(session?.external){
+      button.textContent='Занято · '+(session.actor||'другой инженер');
+      button.disabled=!admin();
+      if(admin())button.textContent+=' · Завершить';
+    }
+    button.addEventListener('click', () => finishOrStart(router, button));
     if (session) {
       if (session.external) {
         const notice = card.querySelector('.session-notice');
         notice.classList.add('visible');
-        notice.textContent = `Сессия открыта в другом браузере или до перезагрузки страницы · ${relativeTime(session.started_at)}`;
+        notice.textContent = `Инженер ${session.actor||'неизвестен'} · ${relativeTime(session.started_at)}`;
       }
       const links = card.querySelector('.support-links');
       for (const [label, url] of [
@@ -313,7 +322,7 @@ function render() {
         link.rel = 'noopener';
         links.append(link);
       }
-      if (router.status === 'online') {
+      if (router.status === 'online' && !session.external) {
         const ssh = document.createElement('button');
         ssh.textContent = 'SSH';
         ssh.className = 'terminal-link';
@@ -472,11 +481,12 @@ async function toggleSupport(uuid, button) {
       requireAccess(response);
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || `Ошибка запуска: ${response.status}`);
-      state.sessions.set(uuid, result);
+      state.sessions.set(uuid, {...result,uuid,actor:profile.name});
       if (result.backup_warning) alert(result.backup_warning);
     }
     render();
     refreshWorkspace();
+    return true;
   } catch (error) {
     elements.message.textContent = error.message;
     if (!workspace.hidden) alert(error.message);
@@ -489,7 +499,7 @@ async function toggleSupport(uuid, button) {
 function refreshWorkspace() {
   if (!refreshPage) return;
   const pos = window.scrollY;
-  Promise.resolve(refreshPage()).catch(error => { elements.message.textContent = error.message; });
+  Promise.resolve(refreshPage()).catch(error => { byId('sync').textContent=error.message;byId('sync').classList.add('stale'); });
   window.scrollTo(0, pos);
 }
 
@@ -499,28 +509,32 @@ async function loadRouters() {
   loading = true;
   byId('sync').textContent = 'Обновление…';
   try {
-    const responses = await Promise.all([
+    const [context, responses]=await Promise.all([loadDesk(),Promise.all([
       fetch('/api/routers'),
       fetch('/api/sessions/active'),
       fetch('/api/routers/pending-connections'),
-    ]);
+    ])]);
     for (const response of responses) {
       requireAccess(response);
       if (!response.ok) throw new Error('Ошибка API ' + response.status);
     }
     const [routers, active, pending] = await Promise.all(responses.map(r => r.json()));
     if (current !== revision) return;
+    applyDesk(context);
     notifyChanges(routers);
     state.routers = routers;
     const historyDialog = byId('history-dialog');
-    if (historyDialog.open) renderConnection(routers.find(r => r.uuid === historyDialog.dataset.uuid));
+    if(historyDialog.open){
+      const r=routers.find(r=>r.uuid===historyDialog.dataset.uuid);
+      if(!r)historyDialog.close(); else if(historyDialog.dataset.observed!==r.status_since+'|'+r.status)showHistory(r,true);else renderConnection(r);
+    }
     renderReleaseSummary();
     state.pending = pending;
     const known = new Set(routers.map(r => r.uuid));
     for (const uuid of drafts.keys()) if (!known.has(uuid)) drafts.delete(uuid);
     state.sessions = new Map(active.map(session => {
       const local = state.sessions.get(session.uuid);
-      return [session.uuid, local?.id === session.id ? local : { ...session, external: true }];
+      return [session.uuid, {...(local?.id===session.id?local:{}),...session, external:Boolean(session.actor && session.actor!==profile.name)}];
     }));
     for (const id of ['scp-dialog','terminal-dialog']) {
       const dialog = byId(id);
@@ -537,9 +551,11 @@ async function loadRouters() {
       notes?.setSelectionRange(focused.selectionStart, focused.selectionEnd);
     }
     refreshWorkspace();
-    byId('sync').textContent = 'Обновлено в ' + new Date().toLocaleTimeString('ru');
+    byId('sync').classList.remove('stale');
+    byId('sync').textContent = (desk.failed?'Часть данных недоступна · ':'Обновлено в ') + new Date().toLocaleTimeString('ru');
+    byId('sync').classList.toggle('stale',desk.failed);
   } catch (error) {
-    if (current === revision) byId('sync').textContent = 'Сбой обновления · ' + error.message;
+    if(current===revision){byId('sync').classList.add('stale');byId('sync').textContent='Данные устарели · '+error.message;}
   } finally {
     if (current === revision) loading = false;
   }
@@ -615,6 +631,7 @@ document.querySelector('#copy-install-command').addEventListener('click', async 
   setTimeout(() => { button.textContent = 'Установить OpenWrt'; }, 1500);
 });
 function resetPage() {
+  rememberFilters();
   visibleCount = pageSize;
   render();
 }

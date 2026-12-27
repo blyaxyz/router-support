@@ -177,12 +177,12 @@ function monitorPage() {
   controls.append(search, count, action('Обновить', loadRouters));
   const list = node('div', '', 'monitor-list');
   root.append(controls, list);
+  const monitorRows = setupMonitor(controls, search, list, () => refreshReadings());
   function refreshReadings() {
     const query = search.value.trim().toLowerCase();
-    const rows = state.routers.filter((r) =>
-      [r.name, r.model, r.public_ip].some((value) => value?.toLowerCase().includes(query))
-    );
-    count.textContent = 'Роутеров · ' + rows.length;
+    const rows = monitorRows(query);
+    count.textContent = 'Найдено · ' + monitorPrefs.total;
+    if (monitorPrefs.mode === 'table') return compactMonitor(list, rows);
     const cards = document.createDocumentFragment();
     if (!rows.length) cards.append(node('p', 'Нет подходящих устройств'));
     for (const r of rows) {
@@ -197,6 +197,7 @@ function monitorPage() {
         node('small', r.sample_at ? 'Измерено ' + readableTime(r.sample_at) : 'Нет измерений')
       );
       section.append(heading);
+      if (stale(r)) heading.append(node('small', 'Устарело', 'stale'));
       if (!r.sample_at) continue;
       const groups = node('div', '', 'monitor-groups');
       for (const [title, keys] of [
@@ -208,7 +209,7 @@ function monitorPage() {
         const readings = node('dl');
         for (const key of keys) {
           const line = node('div');
-          line.append(node('dt', metrics[key][0]), node('dd', metric(r, key)));
+          line.append(node('dt', metrics[key][0]), node('dd', metric(r, key), readingClass(r, key)));
           readings.append(line);
         }
         group.append(node('h4', title), readings);
@@ -219,7 +220,7 @@ function monitorPage() {
     list.replaceChildren(cards);
   }
   refreshPage = refreshReadings;
-  search.oninput = refreshReadings;
+
   refreshReadings();
 }
 function drawGraph(panel, data, key, hours) {
@@ -263,6 +264,7 @@ function drawGraph(panel, data, key, hours) {
 async function devicePage(uuid) {
   let r = state.routers.find((row) => row.uuid === uuid);
   if (!r) return overview();
+  rememberDevice(uuid);
   const root = page(r.name, 'Устройства');
   const details = block(root, r.model + ' · ' + labels[r.status]);
   const metadata = node('p');
@@ -291,19 +293,23 @@ async function devicePage(uuid) {
       .join(' · ');
     const session = state.sessions.get(uuid);
     const online = r.status === 'online';
-    const signature = [r.status, session?.id, state.sessions.size].join('/');
+    const signature = [r.status, session?.id, hasMine(), consentText(r)].join('/');
     if (signature === controlState) return;
     controlState = signature;
     controls.replaceChildren();
     diagnosticActions.replaceChildren();
     if (!operator()) return;
-    if (session || (online && !state.sessions.size)) {
+    if (r.consent) controls.append(node('p', consentText(r)));
+    if (session?.external) {
+      controls.append(node('p', 'Устройство занято · ' + session.actor));
+      return;
+    }
+    if (!session && r.consent && r.approved <= sec()) return;
+    if (session || (online && !hasMine())) {
       const toggle = action(
         session ? 'Завершить поддержку' : 'Начать поддержку',
         async () => {
-          if (session && !session.external && !confirm('Завершить поддержку и отключить терминалы?'))
-            return;
-          await toggleSupport(uuid, toggle);
+          await finishOrStart(r, toggle);
         },
         ''
       );
@@ -343,6 +349,7 @@ async function devicePage(uuid) {
     );
   }
   syncControls();
+  deviceDesk(details, r);
   const panel = block(
     root,
     r.sample_at ? 'Метрики · ' + readableTime(r.sample_at) : 'Ожидаем данные от агента'
@@ -393,6 +400,7 @@ async function devicePage(uuid) {
   const diag = block(root, 'Диагностика');
   diag.append(diagnosticActions);
   const history = await api(`/api/routers/${uuid}/diagnostics`);
+  diagnosticSummary(diag, history);
   for (const row of history) {
     const entry = node('details');
     entry.append(
@@ -620,7 +628,11 @@ async function clientsPage() {
       edit.title = 'Изменить данные клиента';
       edit.append(identity, address, routers, node('span', '✎', 'customer-pencil'));
       const cases = action('Обращения', () => clientCases(client, assigned));
-      row.append(edit, cases);
+      const tools = node('div', '', 'client-actions');
+      tools.append(cases);
+      if (assigned.length)
+        tools.append(action('Роутеры · ' + assigned.length, () => clientDevices(client)));
+      row.append(edit, tools);
       list.append(row);
     }
     if (!matches.length)
@@ -699,6 +711,7 @@ function clientEditor(client, saved) {
       if (changed) data.routers = [...selected];
       const { id } = await api('/api/clients', 'POST', data);
       if (changed) await loadRouters();
+      customerMap.set(id, { ...values, id });
       saved({ ...values, id });
       return true;
     }
@@ -798,52 +811,6 @@ function clientEditor(client, saved) {
   dialog.showModal();
 }
 
-async function clientCases(client, assigned) {
-  const url = '/api/clients/' + client.id + '/cases';
-  const { dialog, body } = customerDialog('Обращения · ' + client.name, 'Записать', async () => {
-    if (!note.value.trim()) throw new Error('Добавьте описание обращения.');
-    await api(url, 'POST', { note: note.value.trim(), router_name: device.value });
-    note.value = '';
-    await history();
-    return false;
-  });
-  const device = choice([['', 'Все устройства'], ...assigned.map((r) => [r.name, r.name])]);
-  device.setAttribute('aria-label', 'Устройство');
-  body.append(device);
-  const note = field(body, 'Описание и результат', '', 'textarea');
-  note.maxLength = 4000;
-  note.required = true;
-  note.rows = 3;
-  const list = node('div', '', 'customer-cases');
-  body.append(list);
-  let request = 0;
-  async function history() {
-    const id = ++request;
-    try {
-      const items = await api(url);
-      if (id !== request) return;
-      list.replaceChildren();
-      if (!items.length) list.append(node('small', 'Обращений пока нет'));
-      for (const row of items) {
-        const item = node('article');
-        item.append(
-          node(
-            'small',
-            [readableTime(row.stamp), row.actor, row.router_name].filter(Boolean).join(' · ')
-          ),
-          node('p', row.note)
-        );
-        list.append(item);
-      }
-      list.scrollTop = 0;
-    } catch (err) {
-      if (id === request) list.textContent = err.message;
-    }
-  }
-  dialog.showModal();
-  await history();
-}
-
 async function accessPage() {
   const root = page('Управление доступом', 'Доступ');
   const accounts = block(root, 'Учётные записи');
@@ -934,6 +901,7 @@ function sessionRow(s, expanded) {
     action('Открыть роутер', () => devicePage(s.uuid))
   );
   if (admin()) detail.append(action('Журнал сессии', () => openJournal(s.uuid, String(s.id))));
+  detail.prepend(node('span', [s.actor, s.end_reason].filter(Boolean).join(' · ')));
   row.append(summary, detail);
   return row;
 }
@@ -1177,6 +1145,7 @@ async function startWorkspace() {
       ['Мониторинг', monitorPage],
     ];
     if (operator() && !profile.scope) sections.push(['Клиенты', clientsPage]);
+    if (canCustomers()) sections.push(['Заявки', ticketsPage]);
     sections.push(['Сессии', sessionsPage]);
     if (operator()) sections.push(['Копии', () => backupPage()]);
     sections.push(['Обновления', updatePage]);
@@ -1196,6 +1165,7 @@ async function startWorkspace() {
     byId('view').onclick = () => overview(byId('table').hidden);
     if (admin()) loadConnectionToken();
     byId('check-releases').hidden = !admin();
+    initDesk();
     await loadRouters();
     overview();
     loadReleases();

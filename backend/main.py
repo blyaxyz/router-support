@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 
 from backend import __version__
 from backend.access import LoginAttemptLimiter, PanelAccessMiddleware
-from backend.api import accounts, fleet, maintenance, migration
+from backend.api import accounts, desk, fleet, maintenance, migration
 from backend.api.auth import router as auth_router
 from backend.api.inventory import router as inventory_router
 from backend.api.logs import router as logs_router
@@ -80,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for operation in (
                     session_manager.cleanup_expired,
                     lambda: monitor(session_manager),
+                    lambda: desk.evaluate(session_manager),
                 ):
                     try:
                         await asyncio.to_thread(operation)
@@ -119,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.support_proxy_client = support_proxy_client
     app.include_router(accounts.router)
     app.include_router(fleet.router)
+    app.include_router(desk.router)
     app.include_router(maintenance.router)
     app.include_router(migration.router)
     app.include_router(updates_router)
@@ -221,6 +223,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if asset not in {"xterm.css", "xterm.js", "addon-fit.js"}:
                 raise HTTPException(404)
             return protected_file(request, "vendor/" + asset)
+
+        @app.get("/desk.js", include_in_schema=False)
+        def desk_script(request: Request):
+            return protected_file(request,"desk.js")
 
         @app.get("/workspace.js", include_in_schema=False)
         def workspace(request: Request):

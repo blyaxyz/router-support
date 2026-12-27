@@ -3,7 +3,7 @@ import time
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from backend.auth import require_engineer
@@ -71,32 +71,137 @@ def save_customer(data: Customer, request: Request):
     return {"id": cid}
 
 
+def tickets(db, client_id, page, size, state, q):
+    cond = " WHERE 1=1"
+    params = []
+    if client_id is not None:
+        cond += " AND t.client_id=?"
+        params.append(client_id)
+    if state:
+        cond += " AND t.state=?"
+        params.append(state)
+    if q.strip():
+        db.create_function("fold", 1, str.casefold)
+        cond += " AND instr(fold('#'||t.id||' '||c.name||' '||t.note||' '||t.router_name||' '||t.assignee||' '||t.result),?)>0"
+        params.append(q.strip().casefold())
+    src = (
+        " FROM cases t JOIN clients c ON c.id=t.client_id LEFT JOIN support_sessions s ON s.id=t.session_id LEFT JOIN support_owners o ON o.session_id=s.id"
+        + cond
+    )
+    total = db.execute("SELECT COUNT(*)" + src, params).fetchone()[0]
+    pages = max(1, (total + size - 1) // size)
+    page = min(page, pages)
+    rows = db.execute(
+        """SELECT t.*,c.name AS client,s.started_at,s.ended_at,s.expires_at,
+    (SELECT group_concat(id) FROM snapshots p WHERE p.router_id=s.router_id AND p.actor=coalesce(o.actor,t.actor)
+      AND p.stamp BETWEEN unixepoch(s.started_at) AND unixepoch(coalesce(s.ended_at,s.expires_at))) backups,
+    (SELECT group_concat(id) FROM reports p WHERE p.router_id=s.router_id AND p.actor=coalesce(o.actor,t.actor)
+      AND p.stamp BETWEEN unixepoch(s.started_at) AND unixepoch(coalesce(s.ended_at,s.expires_at))) reports"""
+        + src
+        + " ORDER BY t.id DESC LIMIT ? OFFSET ?",
+        (*params, size, (page - 1) * size),
+    )
+    return dict(items=[dict(r) for r in rows], total=total, page=page, pages=pages)
+
+
 @router.get("/clients/{client_id}/cases")
-def customer_cases(client_id: int, request: Request):
+def customer_cases(client_id: int, request: Request, page: int | None = Query(None, ge=1)):
     with request.app.state.database.connect() as db:
-        return [
-            dict(row)
-            for row in db.execute(
-                "SELECT * FROM cases WHERE client_id=? ORDER BY id DESC LIMIT 200", (client_id,)
-            )
-        ]
+        data = tickets(db, client_id, page or 1, 10 if page else 200, "", "")
+        return data if page else data["items"]
+
+
+@router.get("/cases")
+def ticket_list(
+    request: Request,
+    page: int = Query(1, ge=1),
+    state: str = "",
+    q: str = Query("", max_length=160),
+):
+    with request.app.state.database.connect() as db:
+        return tickets(db, None, page, 15, state, q)
 
 
 class Case(BaseModel):
     note: str = Field(min_length=1, max_length=4000)
     router_name: str = Field(default="", max_length=128)
+    router_uuid: UUID | None = None
+    session_id: int | None = None
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+    state: Literal["new", "work", "waiting", "later", "resolved", "closed"] = "new"
+    assignee: str = Field("", max_length=40)
+    result: str = Field("", max_length=4000)
+
+
+def store_case(request, data, client_id, ident=None):
+    now = int(time.time())
+    actor = request.state.actor["name"]
+    with request.app.state.database.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        old = db.execute(
+            "SELECT * FROM cases WHERE id=? AND client_id=?", (ident, client_id)
+        ).fetchone()
+        if (
+            ident is not None
+            and not old
+            or not db.execute("SELECT 1 FROM clients WHERE id=?", (client_id,)).fetchone()
+        ):
+            raise HTTPException(404, "Клиент или обращение не найдены")
+        uuid = str(data.router_uuid) if data.router_uuid else None
+        name = data.router_name
+        if uuid:
+            r = db.execute(
+                "SELECT r.name FROM routers r JOIN equipment e ON e.router_id=r.id WHERE r.uuid=? AND e.client_id=?",
+                (uuid, client_id),
+            ).fetchone()
+            if not r and not (old and old["router_uuid"] == uuid):
+                raise HTTPException(409, "Устройство не принадлежит клиенту")
+            if r:
+                name = r[0]
+        if data.session_id is not None and not (
+            old and old["session_id"] == data.session_id and old["router_uuid"] == uuid
+        ):
+            if not db.execute(
+                """SELECT 1 FROM support_sessions s JOIN routers r ON r.id=s.router_id
+                    JOIN support_owners o ON o.session_id=s.id WHERE s.id=? AND r.uuid=? AND o.actor=?""",
+                (data.session_id, uuid, actor),
+            ).fetchone():
+                raise HTTPException(409, "Требуется своя сессия на этом устройстве")
+        if not data.note.strip():
+            raise HTTPException(422, "Укажите причину обращения")
+        fields = (
+            name,
+            uuid,
+            data.session_id,
+            data.note.strip(),
+            data.result,
+            data.priority,
+            data.state,
+            data.assignee,
+            now,
+        )
+        if old:
+            db.execute(
+                """UPDATE cases SET router_name=?,router_uuid=?,session_id=?,note=?,result=?,priority=?,state=?,assignee=?,updated=? WHERE id=?""",
+                (*fields, ident),
+            )
+        else:
+            ident = db.execute(
+                """INSERT INTO cases(router_name,router_uuid,session_id,note,result,priority,state,assignee,updated,client_id,actor,stamp)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (*fields, client_id, actor, now),
+            ).lastrowid
+    return {"saved": True, "id": ident}
 
 
 @router.post("/clients/{client_id}/cases")
 def add_case(client_id: int, data: Case, request: Request):
-    with request.app.state.database.connect() as db:
-        if not db.execute(
-            """INSERT INTO cases(client_id,router_name,actor,stamp,note)
-                          SELECT id,?,?,?,? FROM clients WHERE id=?""",
-            (data.router_name, request.state.actor["name"], int(time.time()), data.note, client_id),
-        ).rowcount:
-            raise HTTPException(404, "Клиент удалён")
-    return {"saved": True}
+    return store_case(request, data, client_id)
+
+
+@router.put("/clients/{client_id}/cases/{ident}")
+def edit_case(client_id: int, ident: int, data: Case, request: Request):
+    return store_case(request, data, client_id, ident)
 
 
 class Policy(BaseModel):

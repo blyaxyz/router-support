@@ -31,6 +31,7 @@ class SessionManager:
         self.settings = settings
         self.processes: dict[int, subprocess.Popen] = {}
         self.lock = Lock()
+        self.transfers = {}
         self.children: dict[int, set] = {}
         self.known_hosts = settings.support_private_key.parent / "router_known_hosts"
         # Linux exposes every process command line here; tests point it at a
@@ -234,7 +235,7 @@ class SessionManager:
         now = datetime.now(UTC).replace(microsecond=0).isoformat()
         with self.database.connect() as connection:
             connection.execute(
-                """UPDATE support_sessions SET status = 'failed', ended_at = ?
+                """UPDATE support_sessions SET status = 'failed', end_reason='Перезапуск сервера', ended_at = ?
                    WHERE status = 'active'""",
                 (now,),
             )
@@ -248,7 +249,7 @@ class SessionManager:
                 (now.isoformat(),),
             ).fetchall()
         for row in expired:
-            self.stop(row["id"])
+            self.stop(row["id"], reason="Истёк срок")
         for session_id, process in list(self.processes.items()):
             if process.poll() is not None:
                 self.processes.pop(session_id, None)
@@ -531,6 +532,19 @@ class SessionManager:
                 except ProcessLookupError:
                     pass
 
+    @staticmethod
+    def _check_slot(connection,router_id,actor):
+        owner=actor["name"] if actor else None
+        row=connection.execute("""SELECT s.router_id,o.actor FROM support_sessions s
+            LEFT JOIN support_owners o ON o.session_id=s.id
+            WHERE s.status='active' AND (s.router_id=? OR o.actor=? OR o.actor IS NULL OR ? IS NULL)
+            ORDER BY s.router_id=? DESC LIMIT 1""",(router_id,owner,owner,router_id)).fetchone()
+        if row:
+            if row["router_id"]==router_id:
+                raise HTTPException(409,"Устройство уже занято")
+            raise HTTPException(409,"Завершите поддержку другого устройства" if owner else
+                "another router already has an active support session")
+
     def start(self, router_uuid: str, *, actor=None) -> SupportSessionResponse:
         now = datetime.now(UTC).replace(microsecond=0)
         with self.database.connect() as connection:
@@ -563,17 +577,7 @@ class SessionManager:
                     f"router heartbeat is active, but reverse SSH tunnel is not listening "
                     f"on 127.0.0.1:{router['ssh_port']}; check the OpenWrt router-support log",
                 )
-            active = connection.execute(
-                """SELECT id, router_id FROM support_sessions
-                   WHERE status = 'active' LIMIT 1"""
-            ).fetchone()
-            if active:
-                detail = (
-                    "router already has an active support session"
-                    if active["router_id"] == router["id"]
-                    else "another router already has an active support session"
-                )
-                raise HTTPException(409, detail)
+            self._check_slot(connection,router["id"],actor)
             router_id = router["id"]
 
         self._write_known_host(router["ssh_port"], router["router_ssh_host_key"])
@@ -587,24 +591,11 @@ class SessionManager:
             raise HTTPException(503, "support port pool exhausted")
 
         with self.database.connect() as connection:
-            # The slow service probe above runs outside this transaction, so the
-            # active-session check and the insert must be serialised here. The
-            # fixed TLS service hosts share one browser cookie, so allowing two
-            # sessions could silently switch an existing tab to another router.
+            # Recheck both slots after the service probe under the write lock.
             connection.execute("BEGIN IMMEDIATE")
             if server_update.running():
                 raise HTTPException(409, "Дождитесь обновления сервера")
-            active = connection.execute(
-                """SELECT id, router_id FROM support_sessions
-                   WHERE status = 'active' LIMIT 1"""
-            ).fetchone()
-            if active:
-                detail = (
-                    "router already has an active support session"
-                    if active["router_id"] == router_id
-                    else "another router already has an active support session"
-                )
-                raise HTTPException(409, detail)
+            self._check_slot(connection,router_id,actor)
             if connection.execute("""SELECT 1 FROM releases_queue WHERE router_id=?
                                   AND status IN ('installing','verifying')""", (router_id,)).fetchone():
                 raise HTTPException(409, "Выполняется обновление агента")
@@ -811,23 +802,23 @@ class SessionManager:
             session_id, router_id, expires_at, token, available_services
         )
 
-    def _mark_stopped(self, session_id: int, status: str = "stopped") -> None:
+    def _mark_stopped(self, session_id: int, status: str = "stopped",reason="Ошибка SSH") -> None:
         now = datetime.now(UTC).replace(microsecond=0).isoformat()
         with self.database.connect() as connection:
             connection.execute(
-                """UPDATE support_sessions SET status = ?, ended_at = ?
+                """UPDATE support_sessions SET status = ?, ended_at = ?, end_reason=?
                    WHERE id = ? AND status = 'active'""",
-                (status, now, session_id),
+                (status, now, reason, session_id),
             )
 
-    def stop(self, session_id: int) -> None:
+    def stop(self, session_id: int, reason="Завершено вручную") -> None:
         with self.database.connect() as connection:
             router = connection.execute(
                 """SELECT r.uuid FROM support_sessions s
                    JOIN routers r ON r.id = s.router_id WHERE s.id = ?""",
                 (session_id,),
             ).fetchone()
-        self._mark_stopped(session_id)
+        self._mark_stopped(session_id,reason=reason)
         self._stop_children(session_id)
         process = self.processes.pop(session_id, None)
         if process:

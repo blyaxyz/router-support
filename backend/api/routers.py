@@ -368,6 +368,25 @@ def heartbeat(
             (now.isoformat(), router_id),
         )
         stamp = int(now.timestamp())
+        if (
+            updates.get("public_ip")
+            and row["public_ip"]
+            and updates["public_ip"] != row["public_ip"]
+        ):
+            connection.execute(
+                "INSERT INTO router_changes(router_id,stamp,detail) VALUES(?,?,?)",
+                (router_id, stamp, f"IP {row['public_ip']} → {updates['public_ip']}"),
+            )
+        if payload.metrics and "uptime" in payload.metrics:
+            prev = connection.execute(
+                "SELECT data FROM samples WHERE router_id=? ORDER BY stamp DESC LIMIT 1",
+                (router_id,),
+            ).fetchone()
+            if prev and json.loads(prev[0]).get("uptime", 0) > payload.metrics["uptime"]:
+                connection.execute(
+                    "INSERT INTO router_changes(router_id,stamp,detail) VALUES(?,?,?)",
+                    (router_id, stamp, "Снижение uptime · вероятная перезагрузка"),
+                )
         if payload.owner_approved:
             connection.execute(
                 "UPDATE equipment SET approved=? WHERE router_id=? AND consent=1",

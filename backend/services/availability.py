@@ -1,4 +1,4 @@
-"""Sample connection states and retain the latest 100 transitions per router."""
+"""Sample connection states and keep a month of transitions plus the last preceding state."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -79,10 +79,8 @@ def monitor(manager):
                 ),
             )
             db.execute(
-                """DELETE FROM availability WHERE router_id=? AND id <= (
-                       SELECT id FROM availability WHERE router_id=? ORDER BY id DESC
-                       LIMIT 1 OFFSET 100)""",
-                (row["id"], row["id"]),
+                """DELETE FROM availability WHERE router_id=? AND id < (SELECT max(id) FROM availability WHERE router_id=? AND observed_at<?)""",
+                (row["id"], row["id"], (now - timedelta(days=31)).isoformat()),
             )
     if not changes and not tunnel_events:
         return

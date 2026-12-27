@@ -26,7 +26,7 @@
         <p class="hero-copy">Удалённая диагностика и обслуживание OpenWrt в одном защищённом пространстве.</p>
       </div>
     </div>
-    <div class="connection-token glass-panel" aria-live="polite">
+    <details class="connection-token glass-panel"><summary>Добавить устройство</summary><div aria-live="polite">
       <div class="panel-kicker"><span class="live-dot"></span>Сервер готов к подключениям</div>
       <div class="connection-row">
         <span class="connection-label">Сервер SSH</span>
@@ -43,9 +43,12 @@
         <button id="open-logs" class="secondary" type="button">Журнал</button>
         <button id="logout" class="secondary subtle" type="button">Выйти</button>
       </div>
-    </div>
+    </div></details>
   </header>
   <main>
+    <div class="desk-bar"><span id="sync" role="status"></span><button class="secondary" id="desk-search">Поиск · Ctrl K</button><button class="secondary" id="inbox">Уведомления</button></div>
+    <div id="expiring" class="stale" role="alert" hidden>Поддержка завершится менее чем через 5 минут.</div>
+    <div id="on-duty" hidden></div>
     <div id="workspace" hidden></div>
     <div id="overview">
     <section class="summary" aria-label="Сводка">
@@ -58,12 +61,13 @@
       <span id="release-summary" role="status">Сведения о релизах…</span>
       <button id="open-updates" class="secondary">Обновления</button>
     </section>
+    <section id="priorities" class="glass-panel" hidden></section>
     <section class="toolbar glass-panel">
-      <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Поиск по UUID, имени, IP или модели"></label>
+      <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Клиент, телефон, адрес, IP, MAC, UUID…"></label>
       <select id="filter" aria-label="Статус">
         <option value="">Все статусы</option><option value="online">Онлайн</option>
         <option value="degraded">Без SSH</option><option value="offline">Офлайн</option>
-        <option value="updates">Есть обновление</option>
+        <option value="favorites">Избранные</option><option value="issues">Требуют внимания</option><option value="updates">Есть обновление</option>
       </select>
       <select id="sort" aria-label="Сортировка">
         <option value="name">По имени</option><option value="recent">Недавно на связи</option>
@@ -77,7 +81,7 @@
       <button id="refresh" class="secondary">↻&nbsp; Обновить</button>
     </section>
     <div class="sync-row">
-      <span id="summary-count"></span><span id="sync"></span>
+      <span id="summary-count"></span>
       <label><input id="auto" type="checkbox" checked> Обновлять каждые 30 с</label>
     </div>
     <div id="alerts" role="status" hidden><span></span><button class="secondary">Скрыть</button></div>
@@ -154,23 +158,24 @@
   </dialog>
   <dialog id="scp-dialog" class="detail">
     <form method="dialog" class="terminal-heading"><strong></strong><button class="secondary">Закрыть</button></form>
+    <select id="file-sort" aria-label="Сортировка файлов"><option value="stamp">Сначала новые</option><option value="bytes">Сначала большие</option><option value="name">По имени</option></select>
     <div id="tmp-files"></div>
     <form id="scp-form">
-      <p>Один файл до 64 МиБ в /tmp. Для файла в 64 МиБ нужно минимум 65 МиБ свободного места. Имя файла получит уникальный префикс.</p>
-      <label class="drop">Перетащите файл или выберите его<input type="file" id="scp-file" required aria-label="Файл для передачи"></label><progress id="upload-progress" max="100" value="0"></progress>
+      <p>Каждый файл до 64 МиБ в /tmp. Для файла в 64 МиБ нужно минимум 65 МиБ свободного места. Имя файла получит уникальный префикс.</p>
+      <label class="drop">Перетащите или выберите файлы<input type="file" id="scp-file" multiple required aria-label="Файл для передачи"></label><progress id="upload-progress" max="100" value="0"></progress>
       <select id="scp-mode" aria-label="Режим SCP">
         <option value="auto">Авто · scp с переходом на -O при отсутствии SFTP</option>
         <option value="standard">Обычный scp</option>
         <option value="legacy">Старый протокол · scp -O</option>
       </select>
       <button>Передать в /tmp</button>
-      <output id="scp-result"></output>
+      <button id="cancel-transfer" type="button" class="secondary" hidden>Отменить передачу</button><div id="scp-result" role="status"></div>
     </form>
   </dialog>
   <dialog id="terminal-dialog" aria-labelledby="terminal-name">
     <div class="terminal-heading">
       <div class="terminal-identity"><strong><span class="ssh-logo">SSH</span><span id="terminal-name"></span></strong>
-        <span id="term-status" role="status"></span></div>
+        <span class="remaining"></span><span id="term-status" role="status"></span></div>
       <div class="term-tools">
       <button class="secondary" id="term-add">+ Вкладка</button>
       <button class="secondary" id="term-less" title="Уменьшить шрифт">A−</button>
@@ -179,7 +184,17 @@
       <button class="secondary" id="terminal-scp">Файлы</button>
       <button id="terminal-close" class="secondary">Закрыть</button></div>
     </div>
-    <div id="tabs"></div><div id="terminal-output"></div>
+    <div id="tabs"></div><div class="terminal-stage"><div id="terminal-output"></div>
+      <aside id="terminal-kit" hidden>
+      <button id="kit-close" class="secondary">Скрыть</button>
+      <p class="remaining"></p><p id="live-metrics"></p><p id="ssh-latency"></p>
+      <input id="term-query" placeholder="Поиск по выводу" aria-label="Поиск по выводу">
+      <button class="secondary" id="term-next">Найти далее</button><span id="term-found"></span>
+      <button class="secondary" id="term-copy">Копировать выделение</button>
+      <button class="secondary" id="term-clear">Очистить</button>
+      <button class="secondary" id="term-rename">Название вкладки</button>
+      <h4>Диагностика</h4><div id="term-library"></div>
+      </aside></div>
     <div class="term-footer"><div id="keys"></div><output id="term-size"></output></div>
   </dialog>
   <dialog id="logs-dialog" aria-labelledby="journal-title">
@@ -239,6 +254,7 @@
   <script src="/updates.js" defer></script>
   <script src="/workspace.js" defer></script>
   <script src="/journal.js" defer></script>
+  <script src="/desk.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

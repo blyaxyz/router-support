@@ -64,6 +64,12 @@ const { chromium } = require('playwright-core'),
       await page.route('https://panel.test/**', async (route) => {
         const u = new URL(route.request().url()),
           p = u.pathname;
+        if (p === '/healthz') return route.fulfill({ json: { ok: true } });
+        if (p.endsWith('/files')) return route.fulfill({ json: { free: 10485760, files: [] } });
+        if (p.endsWith('/scp'))
+          return route.fulfill({
+            json: { bytes: 4, method: 'scp -O', verified: true, path: '/tmp/support-demo' },
+          });
         if (!p.startsWith('/api/'))
           return route.fulfill({
             path: path.join(process.cwd(), 'frontend', p === '/' ? 'index.html' : p),
@@ -276,6 +282,11 @@ const { chromium } = require('playwright-core'),
         return [col, terminal.buffer.active.cursorX];
       });
       assert.deepEqual(cursor, [3, 0]);
+      await page.keyboard.press('Control+f');
+      await page.locator('#term-query').fill('RouteRich');
+      await page.locator('#term-next').click();
+      assert.match(await page.locator('#term-found').textContent(), /Строка/);
+      await page.locator('#kit-close').click();
       await click('+ Вкладка');
       await click('A+');
       assert.equal(await page.locator('#tabs span').count(), 2);
@@ -290,6 +301,16 @@ const { chromium } = require('playwright-core'),
           .locator('#terminal-output')
           .evaluate((el) => el.clientHeight > 200 && el.scrollWidth <= el.clientWidth + 1)
       );
+      await page.locator('#terminal-scp').click();
+      await page
+        .locator('#scp-file')
+        .setInputFiles(
+          ['one', 'two'].map((name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from('test') }))
+        );
+      await page.locator('#scp-mode').selectOption('legacy');
+      await page.getByText('Передать в /tmp', { exact: true }).click();
+      await page.locator('.file-result').filter({ hasText: 'SHA-256 совпадает' }).nth(1).waitFor();
+      await page.locator('#scp-dialog form[method=dialog] button').click();
       await page.locator('#terminal-close').click();
       delete r.agent_job;
       await page.evaluate(async () => await loadRouters());
@@ -315,7 +336,11 @@ const { chromium } = require('playwright-core'),
         .getByText(/Сервер обновлён/)
         .waitFor();
       await page.locator('#nav').getByText('Мониторинг', { exact: true }).click();
-      await page.locator('.monitor-tools input').fill('office');
+      await page.locator('.monitor-tools input[type=search]').fill('office');
+      const display = page.locator('.monitor-tools select').first();
+      await display.selectOption('table');
+      assert.equal(await page.locator('.monitor-list tbody tr').count(), 1);
+      await display.selectOption('cards');
       await page.evaluate(async () => await loadRouters());
       assert.equal(await page.locator('.monitor-device').count(), 1);
       assert.equal(await page.locator('.monitor-device dd').count(), 12);

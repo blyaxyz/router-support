@@ -154,7 +154,7 @@ def test_scp_size_limit_and_tmp_reserve(panel, monkeypatch):
     monkeypatch.setattr(transfers, "files", lambda *_: space)
     copied = []
 
-    def copy(manager, uuid, session, source, target, mode):
+    def copy(manager, uuid, session, source, target, mode, job=None):
         copied.append(source.stat().st_size)
         return "scp"
 

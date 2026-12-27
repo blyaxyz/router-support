@@ -125,6 +125,26 @@ class Database:
         with self.connect() as connection:
             connection.executescript(SCHEMA)
             connection.executescript(Path(__file__).with_name("operations.sql").read_text())
+            additions = {
+                "cases": {
+                    "priority": "TEXT DEFAULT 'normal'",
+                    "state": "TEXT DEFAULT 'closed'",
+                    "assignee": "TEXT DEFAULT ''",
+                    "result": "TEXT DEFAULT ''",
+                    "updated": "INTEGER",
+                    "router_uuid": "TEXT REFERENCES routers(uuid) ON UPDATE CASCADE ON DELETE SET NULL",
+                    "session_id": "INTEGER REFERENCES support_sessions(id) ON DELETE SET NULL",
+                },
+                "reports": {"summary": "TEXT"},
+                "support_sessions": {"end_reason": "TEXT DEFAULT ''"},
+            }
+            for table, fields in additions.items():
+                existing = {
+                    row["name"] for row in connection.execute(f"PRAGMA table_info({table})")
+                }
+                for col, definition in fields.items():
+                    if col not in existing:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
             snapshot_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(snapshots)")
             }

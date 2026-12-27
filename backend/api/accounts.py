@@ -81,5 +81,5 @@ def remove_account(name: str, request: Request):
             (name,),
         ).fetchall()
     for row in ids:
-        request.app.state.session_manager.stop(row["id"])
+        request.app.state.session_manager.stop(row["id"],reason="Доступ отозван")
     return {"removed": name}

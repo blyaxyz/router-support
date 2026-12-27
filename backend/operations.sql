@@ -48,3 +48,17 @@ CREATE TABLE IF NOT EXISTS migration_devices (
     router_id INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE,
     received_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS desk_rules(id INTEGER PRIMARY KEY, config TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS desk_alerts(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL, label TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER, actor TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS current_alert ON desk_alerts(router_id,kind) WHERE ended IS NULL;
+CREATE TABLE IF NOT EXISTS desk_mute(router_id INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE, until_time INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS router_changes(id INTEGER PRIMARY KEY,router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,stamp INTEGER NOT NULL, detail TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS router_changes_date ON router_changes(router_id,stamp);
+CREATE TABLE IF NOT EXISTS temporary_uploads(router_id INTEGER REFERENCES routers(id) ON DELETE CASCADE, name TEXT,stamp INTEGER,PRIMARY KEY(router_id,name));
+CREATE INDEX IF NOT EXISTS client_cases_id ON cases(client_id,id);
+
+CREATE INDEX IF NOT EXISTS backup_failures ON event_logs(router_uuid,id) WHERE category='backup';

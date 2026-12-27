@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -33,7 +32,9 @@ def start_support(router_uuid: str, request: Request):
 
 @router.post("/api/sessions/{session_id}/stop")
 def stop_support(session_id: int, request: Request):
-    request.app.state.session_manager.stop(session_id)
+    request.app.state.session_manager.stop(
+        session_id, reason="Завершил " + request.state.actor["name"]
+    )
     return {"status": "stopped"}
 
 
@@ -41,9 +42,9 @@ def stop_support(session_id: int, request: Request):
 def list_active_sessions(request: Request):
     with request.app.state.database.connect() as connection:
         rows = connection.execute(
-            """SELECT s.id, r.uuid, r.name, s.started_at, s.expires_at, s.status
+            """SELECT s.id, r.uuid, r.name, s.started_at, s.expires_at, s.status, o.actor
                FROM support_sessions s
-               JOIN routers r ON r.id = s.router_id
+               JOIN routers r ON r.id = s.router_id LEFT JOIN support_owners o ON o.session_id=s.id
                WHERE s.status = 'active' AND s.expires_at > ?
                ORDER BY s.id DESC""",
             (datetime.now(UTC).isoformat(),),
@@ -63,10 +64,10 @@ def list_sessions(
 ):
     scope = request.state.actor["scope"]
     now = datetime.now(UTC).isoformat()
-    columns = """SELECT s.id, r.uuid, r.name, s.started_at, s.ended_at, s.expires_at,
+    columns = """SELECT s.id, r.uuid, r.name, s.started_at, s.ended_at, s.expires_at, o.actor, s.end_reason,
                  CASE WHEN s.status='active' AND s.expires_at<=:now
                       THEN 'stopped' ELSE s.status END AS status"""
-    source = " FROM support_sessions s JOIN routers r ON r.id=s.router_id WHERE 1=1"
+    source = " FROM support_sessions s JOIN routers r ON r.id=s.router_id LEFT JOIN support_owners o ON o.session_id=s.id WHERE 1=1"
     params = {"now": now}
     if scope:
         source += " AND r.uuid=:scope"
@@ -93,7 +94,7 @@ def list_sessions(
                 params["number"] = term[1:]
             else:
                 db.create_function("fold", 1, str.casefold)
-                source += " AND (instr(fold(r.name),:term)>0 OR instr(lower(r.uuid),:term)>0 OR CAST(s.id AS TEXT)=:term)"
+                source += " AND (instr(fold(r.name),:term)>0 OR instr(lower(r.uuid),:term)>0 OR instr(fold(coalesce(o.actor,'')),:term)>0 OR CAST(s.id AS TEXT)=:term)"
                 params["term"] = term
         if snapshot is not None:
             source += " AND s.id<=:snapshot"
@@ -115,3 +116,30 @@ def list_sessions(
         "total": total,
         "snapshot": head,
     }
+
+
+@router.post("/api/sessions/{session_id}/extend")
+def extend_support(session_id: int, request: Request):
+    now = datetime.now(UTC)
+    with request.app.state.database.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            """SELECT s.expires_at,o.deadline,e.consent,e.approved FROM support_sessions s
+            JOIN support_owners o ON o.session_id=s.id LEFT JOIN equipment e ON e.router_id=s.router_id
+            WHERE s.id=? AND o.actor=? AND s.status='active' AND s.expires_at>?""",
+            (session_id, request.state.actor["name"], now.isoformat()),
+        ).fetchone()
+        if not row:
+            raise HTTPException(409, "Нет своей активной сессии")
+        if row["consent"] and (row["approved"] or 0) <= now.timestamp():
+            raise HTTPException(409, "Попросите владельца повторить router-support approve")
+        end = now + timedelta(seconds=request.app.state.settings.support_session_seconds)
+        for deadline in (row["deadline"], request.state.actor["expires"]):
+            if deadline:
+                end = min(end, datetime.fromtimestamp(deadline, UTC))
+        if end <= datetime.fromisoformat(row["expires_at"]):
+            raise HTTPException(409, "Достигнут срок доступа")
+        db.execute(
+            "UPDATE support_sessions SET expires_at=? WHERE id=?", (end.isoformat(), session_id)
+        )
+    return {"expires_at": end}
