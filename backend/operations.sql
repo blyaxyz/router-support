@@ -62,3 +62,31 @@ CREATE TABLE IF NOT EXISTS temporary_uploads(router_id INTEGER REFERENCES router
 CREATE INDEX IF NOT EXISTS client_cases_id ON cases(client_id,id);
 
 CREATE INDEX IF NOT EXISTS backup_failures ON event_logs(router_uuid,id) WHERE category='backup';
+
+CREATE TABLE IF NOT EXISTS tasks(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+ sid INTEGER, actor TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
+ due INTEGER NOT NULL, changed INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS tasks_due ON tasks(status,due);
+CREATE INDEX IF NOT EXISTS tasks_device ON tasks(router_id,id);
+CREATE TABLE IF NOT EXISTS ssh_checks(
+ router_id INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE,
+ stamp INTEGER DEFAULT 0, ok INTEGER, misses INTEGER DEFAULT 0, last_retry INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS lan_clients(
+ router_id INTEGER REFERENCES routers(id) ON DELETE CASCADE, mac TEXT, alias TEXT DEFAULT '',
+ first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(router_id,mac)
+);
+CREATE TABLE IF NOT EXISTS client_files(
+ id INTEGER PRIMARY KEY, client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, payload BLOB NOT NULL, stamp INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS db_sizes (hour INTEGER PRIMARY KEY,bytes INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS tasks_by_router ON tasks(router_id,status,due);
+CREATE TABLE IF NOT EXISTS case_activity(
+ id INTEGER PRIMARY KEY, case_id INTEGER REFERENCES cases(id) ON DELETE CASCADE,
+ router_id INTEGER REFERENCES routers(id) ON DELETE CASCADE, sid INTEGER,
+ stamp INTEGER NOT NULL, actor TEXT, state TEXT
+);
+CREATE INDEX IF NOT EXISTS case_activity_router ON case_activity(router_id,stamp);

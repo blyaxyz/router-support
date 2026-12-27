@@ -28,6 +28,17 @@ echo '--- System ---'
 uptime
 free
 df -h /overlay /tmp
+echo '--- Storage ---'
+df -Pk /overlay 2>/dev/null | awk 'NR==2 {print $4}'
+echo '--- DHCP ---'
+if pidof dnsmasq >/dev/null; then uci -q get dhcp.lan.ignore || echo default; else echo stopped; fi
+echo '--- WiFi ---'
+if command -v iw >/dev/null; then
+    iw dev | awk '$1=="type" && $2=="AP" {n++} END {print n+0}'
+    for dev in $(iw dev | awk '$1=="Interface" {print $2}'); do
+        iw dev "$dev" survey dump | awk '/frequency:/ {use=($0~/in use/)} use && /channel active time:/ {a=$4} use && /channel busy time:/ && a>0 {print "load",int($4*100/a)}'
+    done
+fi
 echo '--- Clock ---'
 date +%s
 echo '--- Services ---'
@@ -39,9 +50,11 @@ logread 2>/dev/null | grep -Ei 'reboot reason|reset cause|watchdog reset|[.]err 
 """
 
 
-def remote(manager, uuid, script, *, data=None, session=True, timeout=30):
+def remote(manager, uuid, script, *, data=None, session=True, timeout=30, expected_sid=None):
     if session:
         sid, command = manager.access_spec(uuid)
+        if expected_sid is not None and sid != expected_sid:
+            raise HTTPException(409, "Сессия изменилась")
     else:
         row = manager._router_for_access(uuid)
         command = manager._ssh_base_command(row["ssh_port"])
@@ -92,8 +105,14 @@ def unpack(raw):
     return result
 
 
-def snapshot(manager, uuid, actor, reason, *, session=True):
-    raw = remote(manager, uuid, COLLECT, session=session)
+def snapshot(manager, uuid, actor, reason, *, session=True, expected_sid=None):
+    raw = remote(
+        manager,
+        uuid,
+        COLLECT,
+        session=session,
+        **({"expected_sid": expected_sid} if expected_sid else {}),
+    )
     unpack(raw)
     encrypted = vault(manager.settings, "config/" + uuid).encrypt(raw)
     with manager.database.connect() as db:

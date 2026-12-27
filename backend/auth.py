@@ -118,6 +118,8 @@ def named_login(request, supplied):
 
 # Named accounts default to deny for new endpoints. A scoped account sees only its router.
 READ = {
+    "timeline",
+    "check_ssh",
     "profile",
     "list_routers",
     "get_router",
@@ -132,6 +134,13 @@ READ = {
     "reports",
 }
 WORK = {
+    "network_state",
+    "rename_station",
+    "purge_stations",
+    "queue_action",
+    "cancel_action",
+    "action_list",
+    "repair_ssh",
     "start_support",
     "extend_support",
     "remove_upload",
@@ -149,6 +158,11 @@ WORK = {
     "rename_router",
 }
 GLOBAL = {
+    "file_list",
+    "file_save",
+    "file_fetch",
+    "file_remove",
+    "client_import",
     "customers",
     "save_customer",
     "add_case",
@@ -172,11 +186,22 @@ def authorize(request, actor):
     with request.app.state.database.connect() as db:
         if action in {"stop_support", "restore"} or (
             action in WORK
-            and action not in {"start_support", "update_router_notes"}
+            and action
+            not in {
+                "start_support",
+                "update_router_notes",
+                "action_list",
+                "cancel_action",
+                "repair_ssh",
+            }
             and (
                 role != "admin"
                 or action
                 in {
+                    "network_state",
+                    "rename_station",
+                    "purge_stations",
+                    "queue_action",
                     "create_terminal_ticket",
                     "upload",
                     "download",
@@ -199,7 +224,14 @@ def authorize(request, actor):
                 not row or row["actor"] != actor["name"] or (scope and scope != row["uuid"])
             ):
                 raise HTTPException(403, "Требуется ваша сессия поддержки")
-        if action in {"start_support", "rename_router", "delete_router"}:
+        if action in {
+            "start_support",
+            "rename_router",
+            "delete_router",
+            "repair_ssh",
+            "queue_action",
+            "network_state",
+        }:
             row = db.execute(
                 """SELECT e.consent,e.approved FROM equipment e JOIN routers r
                               ON r.id=e.router_id WHERE r.uuid=?""",

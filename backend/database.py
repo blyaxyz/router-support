@@ -126,6 +126,10 @@ class Database:
             connection.executescript(SCHEMA)
             connection.executescript(Path(__file__).with_name("operations.sql").read_text())
             additions = {
+                "clients": {
+                    key: "TEXT DEFAULT ''"
+                    for key in ("contacts", "sites", "priority", "reminder", "instructions")
+                },
                 "cases": {
                     "priority": "TEXT DEFAULT 'normal'",
                     "state": "TEXT DEFAULT 'closed'",

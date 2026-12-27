@@ -55,6 +55,8 @@ function matchesRouter(r, q) {
       c?.name,
       c?.address,
       c?.contact,
+      c?.contacts,
+      c?.sites,
       c?.tags,
       c?.provider,
     ].some((v) => v?.toLowerCase().includes(q)) ||
@@ -171,7 +173,8 @@ function decorateCard(card, r) {
   });
   star.title = favorite ? 'Убрать из избранного' : 'В избранное';
   line.append(star);
-  if (c) line.append(action(c.name, () => clientDevices(c)));
+  if (c) line.append(action(c.name, () => customerPage(c)));
+  if (operator()) line.append(action('Действия', () => actionsPage(r)));
   if (r.consent) line.append(node('small', consentText(r)));
   if (stale(r) && r.sample_at) line.append(node('small', 'Метрики устарели', 'stale'));
   if (pinned.has(r.uuid) && r.notes) line.append(node('small', r.notes.slice(0, 160)));
@@ -823,6 +826,20 @@ function diagnosticSummary(box, history) {
       ],
       ['DNS', dns ? /Name\s*:/i.test(dns) : undefined, 'Проверьте DNS провайдера'],
     ];
+    const dhcp = parts['--- DHCP ---']?.trim(),
+      wifi = parts['--- WiFi ---']?.trim();
+    if (dhcp)
+      checks.push([
+        'DHCP LAN',
+        !['1', 'stopped'].includes(dhcp),
+        'Проверьте настройки DHCP LAN и службу dnsmasq',
+      ]);
+    if (wifi)
+      checks.push([
+        'Точки доступа Wi-Fi',
+        parseInt(wifi) > 0,
+        'Проверьте включение радио, если нужна беспроводная сеть',
+      ]);
     for (const name of ['dnsmasq', 'dropbear', 'uhttpd'])
       if (parts['--- Services ---']?.includes(name))
         checks.push([

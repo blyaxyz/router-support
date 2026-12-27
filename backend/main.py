@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 
 from backend import __version__
 from backend.access import LoginAttemptLimiter, PanelAccessMiddleware
-from backend.api import accounts, desk, fleet, maintenance, migration
+from backend.api import operations, accounts, desk, fleet, maintenance, migration
 from backend.api.auth import router as auth_router
 from backend.api.inventory import router as inventory_router
 from backend.api.logs import router as logs_router
@@ -89,6 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.state.rollout_ready = asyncio.Event()
         tasks = [
+            asyncio.create_task(operations.worker(session_manager)),
             asyncio.create_task(cleanup_sessions()),
             asyncio.create_task(worker(session_manager, releases, app.state.rollout_ready)),
         ]
@@ -121,6 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(accounts.router)
     app.include_router(fleet.router)
     app.include_router(desk.router)
+    app.include_router(operations.router)
     app.include_router(maintenance.router)
     app.include_router(migration.router)
     app.include_router(updates_router)
@@ -224,9 +226,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404)
             return protected_file(request, "vendor/" + asset)
 
+        @app.get("/operations.js", include_in_schema=False)
+        def operations_script(request: Request):
+            return protected_file(request, "operations.js")
+
         @app.get("/desk.js", include_in_schema=False)
         def desk_script(request: Request):
-            return protected_file(request,"desk.js")
+            return protected_file(request, "desk.js")
 
         @app.get("/workspace.js", include_in_schema=False)
         def workspace(request: Request):

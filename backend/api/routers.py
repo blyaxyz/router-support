@@ -422,7 +422,14 @@ def heartbeat(
     support_public_key = settings.support_public_key.read_text(encoding="utf-8").strip()
     migration_enabled = bool(settings.migration_server_url)
     agent = request.app.state.releases.agent
+    from backend.api.operations import heartbeat_check
+
+    listening = request.app.state.session_manager.tunnel_is_listening(row["ssh_port"])
+    reconnect = False
+    if not migration_enabled and payload.recovery_capable:
+        reconnect = heartbeat_check(request.app.state.database, row, listening)
     return HeartbeatResponse(
+        reconnect=reconnect,
         lite_mode=bool(policy and policy["lite"]),
         agent_update=agent.version if agent and agent.newer_than(payload.agent_version) else "",
         server_time=now,
@@ -437,7 +444,7 @@ def heartbeat(
             settings.migration_ssh_host_key if migration_enabled else settings.ssh_host_key
         ),
         ssh_server_port=(settings.migration_ssh_port if migration_enabled else settings.ssh_port),
-        tunnel_connected=request.app.state.session_manager.tunnel_is_listening(row["ssh_port"]),
+        tunnel_connected=listening,
     )
 
 

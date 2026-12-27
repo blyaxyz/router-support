@@ -37,6 +37,28 @@ def diagnose(router_uuid: str, request: Request):
     text = redact(output[:32000].decode(errors="replace"))
     with request.app.state.database.connect() as db:
         summary = ["SSH — соединение установлено"]
+        space = re.search(r"--- Storage ---\n(\d+)", text)
+        if space:
+            kb = int(space[1])
+            summary.append(
+                f"Свободно на overlay — {kb} КиБ" + (" · освободите место" if kb < 4096 else "")
+            )
+        loss = re.search(r"([0-9.]+)% packet loss", text)
+        if loss:
+            summary.append("Потери при проверке — " + loss[1] + "%")
+        if (
+            loss
+            and loss[1] == "0"
+            and not re.search(
+                r"(?im)^Name\s*:", text.partition("--- DNS ---")[2].partition("--- System ---")[0]
+            )
+        ):
+            summary.append("IP отвечает, но имя не разрешилось. Проверьте DNS и dnsmasq.")
+        for load in re.findall(r"^load (\d+)$", text, re.M):
+            summary.append(
+                f"Занятость радиоканала — {load}%"
+                + (" · проверьте соседние каналы" if int(load) >= 80 else "")
+            )
         clock = re.search(r"--- Clock ---\n(\d+)", text)
         if clock:
             summary.append(

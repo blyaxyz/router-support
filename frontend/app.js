@@ -126,7 +126,7 @@ const sshReasons = {
   timeout: 'Истекло время ожидания SSH. Проверьте доступность серверного SSH-порта из сети роутера.',
   closed: 'SSH-соединение прервано. Проверьте смену WAN-адреса и журнал службы SSH на сервере.',
   options: 'Клиент SSH не поддерживает параметры запуска. Проверьте версию Dropbear.',
-  unconfirmed: 'Сервер трижды не обнаружил порт при работающем клиенте. Агент запустил переподключение.',
+  unconfirmed: 'Запрошено восстановление SSH. Агент запустил переподключение.',
   unknown: 'Процесс SSH завершился без распознанной причины. Проверьте журнал роутера.',
 };
 const tunnelPhases = {
@@ -166,6 +166,10 @@ function renderConnection(router) {
     box.append(node('p','Нет свежего ответа агента. Текущее состояние SSH на роутере неизвестно.'));
     return;
   }
+  if (problem && router.tunnel_status==='connected') {
+    box.append(node('p','Порт '+router.ssh_port+' открыт, но SSH не ответил при последней проверке. Проверьте службу Dropbear на роутере.'));
+    return;
+  }
   box.append(node('p','Обратный порт ' + router.ssh_port + (problem ? ' на сервере не обнаружен.' : ' обнаружен на сервере.')));
   if (problem) box.append(node('p',explainTunnel(router.tunnel_diag,router.ssh_port)));
 }
@@ -199,7 +203,7 @@ async function showHistory(router,refresh=false) {
         const detail = node('details');
         detail.append(node('summary','Сведения о сбое'),node('p',event.tunnel_diag
           ? explainTunnel(event.tunnel_diag)
-          : 'При этой проверке сервер не обнаружил обратный порт. Данные агента о причине не сохранены.'));
+          : 'Не удалось подтвердить SSH. Данные агента о причине не сохранены.'));
         row.append(detail);
       }
       list.append(row);
@@ -252,7 +256,7 @@ function render() {
     ].filter(Boolean).join(' · ') || '—';
     card.querySelector('.port').textContent = `127.0.0.1:${router.ssh_port}`;
     card.querySelector('.tunnel').textContent = router.tunnel_status === 'connected'
-      ? 'Туннель подключён'
+      ? (router.status==='degraded'?'Порт открыт · SSH не отвечает':'Туннель подключён')
       : 'Туннель не подключён';
     card.querySelector('.seen').textContent = relativeTime(router.last_seen);
     const badge = card.querySelector('.status');

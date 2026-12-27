@@ -31,14 +31,18 @@ def monitor(manager):
     threshold = now - timedelta(seconds=manager.settings.heartbeat_timeout_seconds)
     with manager.database.connect() as db:
         rows = db.execute(
-            "SELECT r.id, r.uuid, r.name, r.ssh_port, r.last_seen, r.tunnel_diag, a.id AS event_id, a.tunnel_diag AS recorded, a.status FROM routers r "
+            "SELECT EXISTS(SELECT 1 FROM ssh_checks WHERE router_id=r.id AND ok=0 AND stamp>unixepoch()-90) ssh_failed,r.id, r.uuid, r.name, r.ssh_port, r.last_seen, r.tunnel_diag, a.id AS event_id, a.tunnel_diag AS recorded, a.status FROM routers r "
             + LATEST
         ).fetchall()
     tunnel_events = []
     changes = []
     details = []
     for row in rows:
-        status = classify(row["last_seen"], threshold, manager.tunnel_is_listening(row["ssh_port"]))
+        status = classify(
+            row["last_seen"],
+            threshold,
+            not row["ssh_failed"] and manager.tunnel_is_listening(row["ssh_port"]),
+        )
         if status == "degraded" and row["tunnel_diag"] and row["tunnel_diag"] != row["recorded"]:
             report = json.loads(row["tunnel_diag"])
             previous = json.loads(row["recorded"] or "{}")

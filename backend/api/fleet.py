@@ -23,7 +23,21 @@ class Customer(BaseModel):
     until_date: str = Field(default="", max_length=10)
     tags: str = Field(default="", max_length=256)
     notes: str = Field(default="", max_length=2000)
+    contacts: str = Field(default="", max_length=1500)
+    sites: str = Field(default="", max_length=2000)
+    priority: Literal["", "normal", "high", "urgent"] = ""
+    reminder: str = Field(default="", pattern=r"^(?:|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
+    instructions: str = Field(default="", max_length=3000)
     routers: list[UUID] = Field(default_factory=list, max_length=1000)
+
+    @field_validator("reminder")
+    @classmethod
+    def date_valid(cls, value):
+        from datetime import date
+
+        if value:
+            date.fromisoformat(value)
+        return value
 
     @field_validator("name")
     @classmethod
@@ -46,15 +60,19 @@ def save_customer(data: Customer, request: Request):
         db.execute("BEGIN IMMEDIATE")
         if data.id is None:
             cid = db.execute(
-                """INSERT INTO clients(name,contact,address,provider,installed,until_date,tags,notes)
-                              VALUES(?,?,?,?,?,?,?,?)""",
+                """INSERT INTO clients(name,contact,address,provider,installed,until_date,tags,notes,contacts,sites,priority,reminder,instructions)
+                              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 tuple(fields.values()),
             ).lastrowid
         else:
             cid = data.id
+            current = db.execute("SELECT * FROM clients WHERE id=?", (cid,)).fetchone()
+            if current:
+                for key in fields.keys() - data.model_fields_set:
+                    fields[key] = current[key]
             if not db.execute(
                 """UPDATE clients SET name=?, contact=?, address=?, provider=?, installed=?,
-                               until_date=?,tags=?,notes=? WHERE id=?""",
+                               until_date=?,tags=?,notes=?,contacts=?,sites=?,priority=?,reminder=?,instructions=? WHERE id=?""",
                 (*fields.values(), cid),
             ).rowcount:
                 raise HTTPException(404, "Клиент удалён")
@@ -191,6 +209,11 @@ def store_case(request, data, client_id, ident=None):
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (*fields, client_id, actor, now),
             ).lastrowid
+        if uuid:
+            db.execute(
+                "INSERT INTO case_activity(case_id,router_id,sid,stamp,actor,state) SELECT ?,id,?,?,?,? FROM routers WHERE uuid=?",
+                (ident, data.session_id, now, actor, data.state, uuid),
+            )
     return {"saved": True, "id": ident}
 
 

@@ -131,3 +131,18 @@ def test_stale_worker_is_reported_without_requesting_restart(tmp_path):
     """,
     )
     assert result.strip() == "stopped"
+
+
+def test_manual_retry_and_cooldown(tmp_path):
+    shell(
+        tmp_path,
+        """
+    TUNNEL_CONNECTED=true RECONNECT=true report_pid=12
+    watch_tunnel
+    test "$(cat "$TUNNEL_DIR/retry")" = 12
+    rm -f "$TUNNEL_DIR/retry"
+    report_pid=23
+    watch_tunnel
+    test ! -f "$TUNNEL_DIR/retry"
+    """,
+    )

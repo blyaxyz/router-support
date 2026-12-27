@@ -280,6 +280,8 @@ async function devicePage(uuid) {
       byId('routers').scrollIntoView();
     }),
     action('История', () => showHistory(r)),
+    action('Хронология', () => timelinePage(r)),
+    action('Быстрые действия', () => actionsPage(r)),
     action('Обновить данные', loadRouters),
     controls
   );
@@ -334,6 +336,7 @@ async function devicePage(uuid) {
       return;
     }
     controls.append(
+      action('LAN и Wi-Fi', () => networkPage(r)),
       action('SSH', () => openTerminal(r)),
       action('Файлы', () => openTransfer(r))
     );
@@ -563,6 +566,7 @@ async function clientsPage() {
   footer.append(info, nav);
   panel.append(tools, list, footer);
   const clients = await api('/api/clients');
+  customerUtilities(panel, clients);
   add.disabled = false;
   let number = 1;
   const size = matchMedia('(max-width:600px)').matches ? 5 : 10;
@@ -629,7 +633,10 @@ async function clientsPage() {
       edit.append(identity, address, routers, node('span', '✎', 'customer-pencil'));
       const cases = action('Обращения', () => clientCases(client, assigned));
       const tools = node('div', '', 'client-actions');
-      tools.append(cases);
+      tools.append(
+        action('Карточка', () => customerPage(client)),
+        cases
+      );
       if (assigned.length)
         tools.append(action('Роутеры · ' + assigned.length, () => clientDevices(client)));
       row.append(edit, tools);
@@ -806,6 +813,21 @@ function clientEditor(client, saved) {
   input(secondary, 'tags', 'Группы и теги', 256);
   input(secondary, 'installed', 'Дата установки', 10, 'date');
   input(secondary, 'until_date', 'Обслуживание до', 10, 'date');
+  input(extra, 'contacts', 'Дополнительные контакты · по одному в строке', 1500, 'textarea');
+  input(extra, 'sites', 'Объекты и адреса · по одному в строке', 2000, 'textarea');
+  input(extra, 'instructions', 'Закреплённая инструкция', 3000, 'textarea');
+  input(secondary, 'reminder', 'Дата напоминания', 10, 'date');
+  inputs.priority = choice(
+    [
+      ['', 'Обычный'],
+      ['high', 'Высокий'],
+      ['urgent', 'Срочно'],
+    ],
+    client.priority || ''
+  );
+  const urgency = node('label', 'Приоритет');
+  urgency.append(inputs.priority);
+  secondary.append(urgency);
   input(extra, 'notes', 'Заметки', 2000, 'textarea').rows = 2;
   body.append(extra);
   dialog.showModal();
@@ -1151,6 +1173,7 @@ async function startWorkspace() {
     sections.push(['Обновления', updatePage]);
     if (admin())
       sections.push(
+        ['Сервер', serverPage],
         ['Журнал', () => byId('open-logs').click()],
         ['Переезд', migrationPage],
         ['Доступ', accessPage]

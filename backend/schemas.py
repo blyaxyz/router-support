@@ -86,6 +86,7 @@ class TunnelReport(BaseModel):
 
 
 class HeartbeatRequest(BaseModel):
+    recovery_capable: bool = False
     tunnel_diag: TunnelReport | None = None
     metrics: dict[MetricName, FiniteFloat] | None = None
     owner_approved: bool = False
@@ -127,6 +128,7 @@ class HeartbeatResponse(BaseModel):
     ssh_host_key: str
     ssh_server_port: int
     tunnel_connected: bool
+    reconnect: bool = False
 
 
 class SupportSessionResponse(BaseModel):

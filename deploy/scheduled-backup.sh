@@ -18,3 +18,6 @@ age -d -i "$identity" "$work/sealed" | cmp - "$archive"
 mv "$work/sealed" "$destination/$name"
 find "$destination" -maxdepth 1 -type f -name 'router-support-migration-*.tar.gz.age' -mtime +13 -delete
 echo "Verified backup: $destination/$name"
+install -d -m 0755 /var/lib/router-support-backup
+date +%s > /var/lib/router-support-backup/verified
+chmod 0644 /var/lib/router-support-backup/verified

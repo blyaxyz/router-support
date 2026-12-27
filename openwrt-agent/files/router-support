@@ -14,7 +14,7 @@ KEY_FILE="$CONFIG_DIR/id_router_support"
 KNOWN_HOSTS="/root/.ssh/known_hosts"
 TUNNEL_PID=""
 TUNNEL_CONNECTED="false"
-AGENT_VERSION="2026.12.26.5"
+AGENT_VERSION="2026.12.27.3"
 NOTIFIED_VERSION=""
 HTTP_RESPONSE=""
 
@@ -491,6 +491,11 @@ read_tunnel_status() {
 }
 
 watch_tunnel() {
+    if [ "${RECONNECT:-}" = true ] && [ "${report_pid:-0}" != 0 ]; then
+        TUNNEL_CONNECTED=false
+        watched_pid="$report_pid"
+        misses=2
+    fi
     if [ "$TUNNEL_CONNECTED" = true ]; then
         confirmed_pid="${report_pid:-0}"
         rm -f "$TUNNEL_DIR/retry" 2>/dev/null || true
@@ -505,6 +510,9 @@ watch_tunnel() {
     fi
     misses=$((misses + 1))
     if [ "$misses" -ge 3 ]; then
+        now_retry="$(date +%s)"
+        if [ -n "${last_retry:-}" ] && [ "$((now_retry - last_retry))" -lt 300 ]; then return 0; fi
+        last_retry="$now_retry"
         printf '%s\n' "$report_pid" > "$TUNNEL_DIR/retry" || return 0
         misses=0
     fi
@@ -532,7 +540,7 @@ heartbeat() {
         if [ "$approval_time" -gt "$(( $(date +%s) - 600 ))" ]; then approved=true; fi
     fi
     read_tunnel_status
-    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2,\"agent_version\":\"$AGENT_VERSION\",\"owner_approved\":$approved$METRICS$TUNNEL_REPORT}"
+    body="{\"uuid\":\"$(json_escape "$DEVICE_UUID")\",\"mac_address\":\"$(json_escape "$mac_value")\",\"ssh_host_key\":\"$(json_escape "$router_host_key")\",\"public_key\":\"$(json_escape "$device_public_key")\",\"agent_protocol\":2,\"agent_version\":\"$AGENT_VERSION\",\"recovery_capable\":true,\"owner_approved\":$approved$METRICS$TUNNEL_REPORT}"
     if ! http_post_json heartbeat "$SERVER_URL/api/routers/heartbeat" \
         "$DEVICE_TOKEN" "$body" '.support_public_key'; then
         return 1
@@ -549,6 +557,7 @@ heartbeat() {
     response_ssh_port="$(json_get "$response" '.ssh_server_port')"
     response_host_key="$(json_get "$response" '.ssh_host_key')"
     response_server_url="$(json_get "$response" '.server_url' || true)"
+    RECONNECT="$(json_get "$response" '.reconnect' || true)"
     TUNNEL_CONNECTED="$(json_get "$response" '.tunnel_connected' || true)"
     server_url_changed=0
     if [ -n "$response_server_url" ]; then
@@ -694,7 +703,7 @@ run_tunnel() {
                 retry_pid="$(cat "$TUNNEL_DIR/retry" 2>/dev/null || true)"
                 rm -f "$TUNNEL_DIR/retry"
                 if [ "$retry_pid" = "$TUNNEL_PID" ]; then
-                    log "server missed the reverse port three times; reconnecting SSH"
+                    log "server requested tunnel recovery; reconnecting SSH"
                     recoveries=$((recoveries + 1))
                     forced=1
                     stop_tunnel

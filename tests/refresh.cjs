@@ -65,6 +65,23 @@ const { chromium } = require('playwright-core'),
         const u = new URL(route.request().url()),
           p = u.pathname;
         if (p === '/healthz') return route.fulfill({ json: { ok: true } });
+        if (p.startsWith('/api/clients/') && p.endsWith('/files')) return route.fulfill({ json: [] });
+        if (p.endsWith('/network'))
+          return route.fulfill({
+            json: {
+              wifi: [{ name: 'phy0', clients: 1, load: 87 }],
+              stations: {
+                '11:22:33:44:55:66': { name: 'Television', ip: '192.168.1.5', signal: '-60 dBm' },
+              },
+              radios: { radio0: { band: '2g', channel: '6' } },
+            },
+          });
+        if (p.endsWith('/timeline'))
+          return route.fulfill({ json: [{ kind: 'Связь', stamp: now, detail: 'degraded' }] });
+        if (p.endsWith('/infrastructure'))
+          return route.fulfill({
+            json: { devices: 100, online: 98, services: { 'router-support': 'active' } },
+          });
         if (p.endsWith('/files')) return route.fulfill({ json: { free: 10485760, files: [] } });
         if (p.endsWith('/scp'))
           return route.fulfill({
@@ -169,6 +186,23 @@ const { chromium } = require('playwright-core'),
             { status: 'degraded', observed_at: new Date().toISOString(), tunnel_diag: r.tunnel_diag },
           ];
         if (p.endsWith('/ticket')) json = { ticket: 'test' };
+        if (p.startsWith('/api/clients/') && p.endsWith('/files')) return route.fulfill({ json: [] });
+        if (p.endsWith('/network'))
+          return route.fulfill({
+            json: {
+              wifi: [{ name: 'phy0', clients: 1, load: 87 }],
+              stations: {
+                '11:22:33:44:55:66': { name: 'Television', ip: '192.168.1.5', signal: '-60 dBm' },
+              },
+              radios: { radio0: { band: '2g', channel: '6' } },
+            },
+          });
+        if (p.endsWith('/timeline'))
+          return route.fulfill({ json: [{ kind: 'Связь', stamp: now, detail: 'degraded' }] });
+        if (p.endsWith('/infrastructure'))
+          return route.fulfill({
+            json: { devices: 100, online: 98, services: { 'router-support': 'active' } },
+          });
         if (p.endsWith('/files')) json = { free: 34500000, files: [{ name: 'example', bytes: 12 }] };
         if (p === '/api/updates')
           json = {
@@ -209,6 +243,7 @@ const { chromium } = require('playwright-core'),
 
       const card = page.locator('.router-card').filter({ hasText: r.name });
       r.status = 'degraded';
+      r.tunnel_status = 'disconnected';
       r.tunnel_diag = { phase: 'running', reason: 'forward', port: 22001, attempts: 2, restarts: 1 };
       await page.evaluate(async () => await loadRouters());
       await card.locator('.connection-status').click();
@@ -216,6 +251,9 @@ const { chromium } = require('playwright-core'),
       assert.match(await diagnosis.textContent(), /отказе проброса/);
       await page.locator('#history-list summary').click();
       assert.match(await page.locator('#history-list details').textContent(), /отказе проброса/);
+      r.tunnel_status = 'connected';
+      await page.evaluate(async () => await loadRouters());
+      assert.match(await diagnosis.textContent(), /Порт 22001 открыт/);
       r.status = 'online';
       await page.evaluate(async () => await loadRouters());
       assert.doesNotMatch(await diagnosis.textContent(), /отказе проброса/);
@@ -455,6 +493,23 @@ const { chromium } = require('playwright-core'),
       await check(true, false);
       await check(true, true);
       await check(false, false);
+      await check(true, true);
+      await click('LAN и Wi-Fi');
+      await page.getByText('Television', { exact: true }).waitFor();
+      await page.getByText('87%', { exact: true }).waitFor();
+      await click('← К устройству');
+      await click('Быстрые действия');
+      await click('Выбрать канал Wi-Fi');
+      await page.getByText('Сменить канал', { exact: true }).waitFor();
+      await click('← К устройству');
+      await click('Хронология');
+      await page.locator('.op-event').waitFor();
+      await click('Клиенты');
+      await page.locator('.customer-row').first().getByText('Карточка', { exact: true }).click();
+      await page.getByText('Документы и фотографии', { exact: true }).waitFor();
+      await click('Сервер');
+      await page.getByText('98 / 100', { exact: true }).waitFor();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert.deepEqual(errors, []);
       console.log(width, 'OK');
       await page.close();

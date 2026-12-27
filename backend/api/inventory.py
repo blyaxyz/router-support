@@ -17,7 +17,7 @@ router = APIRouter(
 def inventory(request, uuid=None):
     uuid = uuid or request.state.actor["scope"]
     query = (
-        """SELECT e.client_id, COALESCE(e.lite,0) AS lite, COALESCE(e.consent,0) AS consent,
+        """SELECT EXISTS(SELECT 1 FROM ssh_checks WHERE router_id=r.id AND ok=0 AND stamp>unixepoch()-90) ssh_failed,e.client_id, COALESCE(e.lite,0) AS lite, COALESCE(e.consent,0) AS consent,
                       COALESCE(e.approved,0) AS approved, r.tunnel_diag AS report, m.data AS sample, m.stamp AS sample_at, r.uuid, r.name, agent_version, model, firmware, ram_mb, mac_address, ssh_port,
                       notes, public_ip, ip_country, ip_region, ip_city, ip_isp, ip_asn,
                       created_at, last_seen, q.status AS agent_job, q.version AS job_version, a.status AS observed, a.observed_at
@@ -41,7 +41,7 @@ def inventory(request, uuid=None):
     result = []
     for row in rows:
         connected = request.app.state.session_manager.tunnel_is_listening(row["ssh_port"])
-        status = classify(row["last_seen"], threshold, connected)
+        status = classify(row["last_seen"], threshold, connected and not row["ssh_failed"])
         result.append(
             RouterResponse(
                 **dict(row),
