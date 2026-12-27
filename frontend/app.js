@@ -96,6 +96,7 @@ function selectRouters() {
   rows.sort((a, b) => {
     const group = collator.compare(groupName(a), groupName(b));
     if (group) return group;
+    if(!byId('table').hidden)return compareInventory(a,b);
     if(status==='recent')return recent.indexOf(a.uuid)-recent.indexOf(b.uuid)
     if(sort==='health')return (a.health?.value??101)-(b.health?.value??101)||collator.compare(a.name,b.name)
     if (sort !== 'name') {
@@ -620,7 +621,7 @@ for (const id of ['filter', 'sort', 'group']) byId(id).onchange = resetPage;
 byId('alerts').querySelector('button').onclick = () => { byId('alerts').hidden = true; };
 setInterval(() => {
   if (byId('auto').checked && !document.hidden && !loading && !changingSession &&
-      !document.querySelector('.save-notes:disabled')) {
+      !savingNotes.size) {
     loadRouters();
     loadReleases();
   }

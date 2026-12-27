@@ -18,22 +18,7 @@ function renderCardFacts(card, r) {
     .filter(Boolean)
     .join(' · ');
   cpu.title = hardwareName(r);
-  const ip = card.querySelector('.public-ip');
-  ip.disabled = !r.public_ip;
-  ip.textContent = r.public_ip || 'IP неизвестен';
-  if (r.public_ip) {
-    ip.title = 'Скопировать внешний IP';
-    ip.setAttribute('aria-label', ip.title + ' ' + r.public_ip);
-    ip.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(r.public_ip);
-        ip.textContent = 'Скопировано';
-      } catch {
-        ip.textContent = 'Не удалось скопировать';
-      }
-      setTimeout(() => (ip.textContent = r.public_ip), 1600);
-    };
-  }
+  bindPublicIp(card.querySelector('.public-ip'), r);
   const provider = card.querySelector('.provider');
   provider.title = provider.textContent = r.ip_isp || r.ip_city || '';
   const score = card.querySelector('.score');
@@ -100,6 +85,7 @@ function hardwarePanel(container, r) {
   container.append(grid);
 }
 function initOverview() {
+  initInventory();
   const menu = document.querySelector('.connection-token');
   document.addEventListener('click', (e) => {
     if (!menu.contains(e.target)) menu.open = false;
@@ -111,13 +97,17 @@ function initOverview() {
     }
   });
   byId('clear-filters').onclick = () => {
+    elements.search.value = '';
+    byId('inventory-sort').value = 'name';
+    inventoryDescending = false;
     byId('sort').value = 'name';
     byId('group').value = '';
     filterOverview('');
   };
 }
 function fleetSlice(rows) {
-  const size = byId('table').hidden ? 6 : 25;
+  const table = !byId('table').hidden;
+  const size = table ? Number(byId('inventory-size').value) : 6;
   const pages = Math.max(1, Math.ceil(rows.length / size));
   fleetPage = Math.min(fleetPage, pages);
   const start = (fleetPage - 1) * size;
@@ -128,7 +118,9 @@ function fleetSlice(rows) {
     !elements.search.value &&
     !byId('filter').value &&
     !byId('group').value &&
-    byId('sort').value === 'name';
+    (table
+      ? byId('inventory-sort').value === 'name' && !inventoryDescending
+      : byId('sort').value === 'name');
   for (const id of ['pages-top', 'pages-bottom']) {
     const nav = byId(id);
     pageLinks(nav, fleetPage, pages, (n) => {
@@ -312,7 +304,7 @@ function renderOverview() {
   for (const [key, text] of [
     ['', 'Все'],
     ['favorites', '★ Избранные'],
-    ['recent', 'Недавние'],
+    table ? ['issues', 'Проблемы'] : ['recent', 'Недавние'],
     ['updates', 'Есть обновление'],
   ]) {
     const b = action(text, () => filterOverview(key), 'secondary');
@@ -326,7 +318,7 @@ const sheetNotes = byId('sheet-notes');
 const savingNotes = new Set();
 const sheetRouter = () => state.routers.find((r) => r.uuid === deviceSheet.dataset.uuid);
 const sheetTrigger = () =>
-  Array.from(elements.routers.querySelectorAll('.device-extra')).find(
+  Array.from(byId('overview').querySelectorAll('.device-extra')).find(
     (b) => b.dataset.uuid === deviceSheet.dataset.uuid
   );
 function noteFlag(button, r) {
@@ -448,3 +440,21 @@ sheetNotes.onkeydown = (e) => {
 deviceSheet.querySelector('.save-notes').onclick = saveSheetNotes;
 deviceSheet.querySelector('.rename').onclick = () => renameRouter(sheetRouter());
 deviceSheet.querySelector('.delete-router').onclick = () => deleteRouter(sheetRouter());
+
+function bindPublicIp(ip, r) {
+  ip.disabled = !r.public_ip;
+  ip.textContent = r.public_ip || 'IP неизвестен';
+  if (r.public_ip) {
+    ip.title = 'Скопировать внешний IP';
+    ip.setAttribute('aria-label', ip.title + ' ' + r.public_ip);
+    ip.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(r.public_ip);
+        ip.textContent = 'Скопировано';
+      } catch {
+        ip.textContent = 'Не удалось скопировать';
+      }
+      setTimeout(() => (ip.textContent = r.public_ip), 1600);
+    };
+  }
+}

@@ -78,6 +78,7 @@ function clearDeviceURL() {
     history.replaceState(null, '', location.pathname + location.search);
 }
 function page(title, key) {
+  if (!byId('overview').hidden && !byId('table').hidden) inventoryScroll = window.scrollY;
   clearDeviceURL();
   viewRevision++;
   refreshPage = null;
@@ -91,21 +92,24 @@ function page(title, key) {
   workspace.append(area);
   return area;
 }
-function overview(table = false) {
+function overview(table = false, restore = false) {
   clearDeviceURL();
   viewRevision++;
   refreshPage = null;
   workspace.replaceChildren();
   workspace.hidden = true;
   byId('overview').hidden = false;
-  document.querySelector('.hero').hidden = table;
+  const title = document.querySelector('.hero');
+  title.hidden = false;
+  title.textContent = table ? 'Устройства' : 'Обзор сети';
   for (const b of nav.children)
     b.classList.toggle('active', b.textContent === (table ? 'Устройства' : 'Обзор'));
   byId('table').hidden = !table;
   byId('routers').hidden = table;
   byId('view').textContent = table ? 'Карточки' : 'Таблица';
-  resetPage();
-  window.scrollTo(0, 0);
+  if (restore) render();
+  else resetPage();
+  window.scrollTo(0, restore ? inventoryScroll : 0);
 }
 function grid(parent, columns, rows) {
   const wrap = node('div', '', 'scroll-table');
@@ -120,37 +124,239 @@ function grid(parent, columns, rows) {
   wrap.append(table);
   parent.append(wrap);
 }
+const inventoryViews = {
+  support: ['name', 'status', 'public_ip', 'cpu', 'ram', 'health', 'agent_version'],
+  network: ['name', 'status', 'public_ip', 'ip_city', 'mac_address', 'ssh_port', 'last_seen'],
+  hardware: ['name', 'status', 'model', 'chip', 'arch', 'firmware', 'agent_version'],
+};
+const inventoryLabels = {
+  name: 'Устройство',
+  status: 'Связь',
+  public_ip: 'Внешний IP',
+  cpu: 'CPU',
+  ram: 'RAM',
+  health: 'Оценка',
+  agent_version: 'Агент',
+  ip_city: 'Город',
+  mac_address: 'MAC',
+  ssh_port: 'Порт SSH',
+  last_seen: 'Последний ответ',
+  model: 'Модель',
+  chip: 'Процессор',
+  arch: 'Архитектура',
+  firmware: 'OpenWrt',
+};
+let inventoryView = 'support',
+  inventoryDescending = false,
+  inventoryScroll = 0;
+function initInventory() {
+  const toggle = byId('inventory-toggle');
+  toggle.onclick = () =>
+    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+  const saved = pref('inventory', {});
+  const size = byId('inventory-size');
+  if ([10, 25, 50, 100].includes(saved?.size)) size.value = String(saved.size);
+  const save = () => storePref('inventory', { view: inventoryView, size: Number(size.value) });
+  function switchView(view) {
+    inventoryView = view;
+    for (const button of byId('inventory-views').children)
+      button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    const sort = byId('inventory-sort');
+    const key = sort.value;
+    sort.replaceChildren();
+    for (const field of new Set([...inventoryViews[view], 'last_seen'])) {
+      sort.append(new Option(inventoryLabels[field], field));
+    }
+    if ([...sort.options].some((o) => o.value === key)) sort.value = key;
+    else inventoryDescending = false;
+  }
+  switchView(Object.hasOwn(inventoryViews, saved?.view) ? saved.view : 'support');
+  for (const button of byId('inventory-views').children)
+    button.onclick = () => {
+      switchView(button.dataset.view);
+      save();
+      render();
+    };
+  size.onchange = () => {
+    save();
+    resetPage();
+  };
+  byId('inventory-sort').onchange = (e) => sortInventory(e.target.value, false);
+  byId('inventory-direction').onclick = () => sortInventory(byId('inventory-sort').value, true);
+}
+function sortInventory(key, toggle) {
+  const select = byId('inventory-sort');
+  inventoryDescending =
+    toggle && select.value === key ? !inventoryDescending : ['cpu', 'ram', 'last_seen'].includes(key);
+  select.value = key;
+  resetPage();
+}
+function inventoryValue(r, key) {
+  if (key === 'cpu' || key === 'ram') {
+    if (stale(r) || r.metrics?.[key] == null) return null;
+    if (key === 'ram') return r.ram_mb ? (100 * r.metrics.ram) / r.ram_mb : null;
+    return r.metrics.cpu;
+  }
+  if (key === 'status') return { offline: 0, degraded: 1, online: 2 }[r.status];
+  if (key === 'health') return r.health?.value;
+  if (key === 'chip') return hardwareName(r);
+  if (key === 'arch') return rArch(r);
+  if (key === 'last_seen') return Date.parse(r.last_seen);
+  return r[key];
+}
+function compareInventory(a, b) {
+  const key = byId('inventory-sort').value;
+  const left = inventoryValue(a, key),
+    right = inventoryValue(b, key);
+  const missing = (x) => x == null || x === '' || Number.isNaN(x);
+  if (missing(left) !== missing(right)) return missing(left) ? 1 : -1;
+  if (missing(left)) return collator.compare(a.name, b.name);
+  const diff = typeof left === 'number' ? left - right : collator.compare(left, right);
+  return (inventoryDescending ? -diff : diff) || collator.compare(a.name, b.name);
+}
+function inventoryCell(td, key, r) {
+  const v = inventoryValue(r, key);
+  function pair(main, sub) {
+    td.append(main instanceof Node ? main : node('span', main || '—'));
+    if (sub) td.append(node('small', sub));
+  }
+  if (key === 'name') {
+    const star = favoriteButton(r);
+    const identity = node('div');
+    const title = action(r.name, () => devicePage(r.uuid), 'row-name');
+    identity.append(title);
+    const client = customerFor(r);
+    const sub = client?.name || (inventoryView === 'hardware' ? '' : r.model);
+    if (sub) identity.append(node('small', sub));
+    const wrapper = node('div', '', 'row-identity');
+    wrapper.append(star, identity);
+    td.append(wrapper);
+  } else if (key === 'status') {
+    const badge = action(labels[r.status], () => showHistory(r), 'status ' + r.status);
+    badge.title = 'История связи и диагностика SSH';
+    pair(badge, r.status_since ? duration(r.status_since) : 'Ответ · ' + relativeTime(r.last_seen));
+  } else if (key === 'public_ip') {
+    const ip = node('button', '', 'public-ip');
+    bindPublicIp(ip, r);
+    pair(ip, r.ip_isp);
+  } else if (key === 'cpu' || key === 'ram') {
+    if (v == null) {
+      td.textContent = '—';
+      td.title = stale(r) ? 'Нет свежих метрик' : 'Нет данных';
+      return;
+    }
+    const b = action(Math.round(v) + ' %', () => devicePage(r.uuid, 'charts', key), 'row-load');
+    b.title = metric(r, key) + ' · Открыть график';
+    const progress = node('progress');
+    progress.max = 100;
+    progress.value = v;
+    progress.setAttribute('aria-hidden', 'true');
+    b.append(progress);
+    if (readingClass(r, key) === 'stale') b.classList.add('hot');
+    td.append(b);
+  } else if (key === 'health') {
+    td.textContent = v == null ? '—' : v + '/100' + (r.health.missing.length ? '*' : '');
+    td.title = healthText(r);
+  } else if (key === 'agent_version') {
+    pair(
+      v,
+      r.agent_job
+        ? { queued: 'В очереди', installing: 'Установка', verifying: 'Проверка' }[r.agent_job] ||
+            'Обновление'
+        : r.agent_update
+          ? 'Доступна ' + r.agent_update
+          : ''
+    );
+    if (r.agent_update || r.agent_job) td.classList.add('new-agent');
+  } else if (key === 'last_seen') {
+    td.textContent = relativeTime(r.last_seen);
+    td.title = new Date(r.last_seen).toLocaleString('ru');
+  } else if (key === 'chip') {
+    pair(
+      r.hardware?.soc || r.hardware?.cpu,
+      [
+        r.hardware?.soc && r.hardware?.cpu !== r.hardware.soc && r.hardware?.cpu,
+        r.hardware?.logical && r.hardware.logical + ' лог. CPU',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    );
+  } else if (key === 'arch') pair(v, r.hardware?.packages);
+  else td.textContent = v || '—';
+}
 function renderTable(rows) {
   const box = byId('table');
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
   box.replaceChildren();
   if (box.hidden) return;
-  grid(
-    box,
-    [
-      'Устройство',
-      'Статус',
-      'IP',
-      'Модель',
-      'Процессор',
-      'Архитектура',
-      'CPU',
-      'RAM',
-      'Агент',
-      'Связь',
-    ],
-    rows.map((r) => [
-      action(r.name, () => devicePage(r.uuid)),
-      node('span', labels[r.status], 'status ' + r.status),
-      r.public_ip,
-      r.model,
-      hardwareName(r) || '—',
-      rArch(r) || '—',
-      metric(r, 'cpu'),
-      metric(r, 'ram'),
-      r.agent_version,
-      relativeTime(r.last_seen),
-    ])
-  );
+  const filters = [
+    byId('filter').value,
+    byId('group').value,
+    byId('inventory-sort').value !== 'name' || inventoryDescending,
+  ].filter(Boolean).length;
+  byId('inventory-toggle').textContent = filters ? 'Фильтры · ' + filters : 'Фильтры';
+  const direction = byId('inventory-direction');
+  direction.textContent = inventoryDescending ? '↓' : '↑';
+  direction.title = inventoryDescending ? 'По убыванию' : 'По возрастанию';
+  direction.setAttribute('aria-label', direction.title + ' · Изменить порядок');
+  if (!rows.length) return;
+  const keys = inventoryViews[inventoryView];
+  const table = node('table', '', 'inventory ' + inventoryView);
+  table.setAttribute('aria-label', 'Устройства');
+  const head = table.createTHead().insertRow();
+  for (const key of keys) {
+    const th = node('th', '', 'col-' + key);
+    th.scope = 'col';
+    const selected = byId('inventory-sort').value === key;
+    const button = action(inventoryLabels[key], () => sortInventory(key, true), 'row-sort');
+    button.dataset.focus = key;
+    if (selected) {
+      th.setAttribute('aria-sort', inventoryDescending ? 'descending' : 'ascending');
+      button.append(node('span', direction.textContent));
+    }
+    th.append(button);
+    head.append(th);
+  }
+  head.append(node('th', 'Управление', 'col-tools'));
+  const body = table.createTBody();
+  let previous = '';
+  for (const r of rows) {
+    const group = groupName(r);
+    if (previous !== group) {
+      const cell = body.insertRow().insertCell();
+      cell.colSpan = keys.length + 1;
+      cell.className = 'inventory-group';
+      cell.textContent = group;
+      previous = group;
+    }
+    const row = body.insertRow();
+    row.className = 'inventory-row';
+    for (const key of keys) {
+      const td = row.insertCell();
+      td.className = 'col-' + key;
+      td.dataset.label = inventoryLabels[key];
+      inventoryCell(td, key, r);
+    }
+    const td = row.insertCell();
+    td.className = 'col-tools';
+    const tools = node('div', '', 'row-tools');
+    const info = node('button', 'Сведения', 'device-extra secondary');
+    info.setAttribute('aria-haspopup', 'dialog');
+    info.title = 'Сведения и заметки';
+    info.dataset.uuid = r.uuid;
+    info.onclick = () => openDeviceSheet(r);
+    info.append(node('span', '', 'note-flag'));
+    noteFlag(info, r);
+    tools.append(info);
+    if (operator()) tools.append(action('Действия', () => actionsPage(r)));
+    td.append(tools);
+    row.querySelectorAll('button').forEach((b, i) => (b.dataset.focus = r.uuid + '-' + i));
+  }
+  box.append(table);
+  if (focused)
+    Array.from(box.querySelectorAll('button'))
+      .find((b) => b.dataset.focus === focused)
+      ?.focus({ preventScroll: true });
 }
 const metrics = {
   cpu: ['CPU', '%'],

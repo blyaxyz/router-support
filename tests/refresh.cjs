@@ -569,6 +569,53 @@ const { chromium } = require('playwright-core'),
       await history.getByText('1–1 из 1').waitFor();
       assert.equal(await history.locator('details').count(), 1);
       await click('Устройства');
+      const inventory = page.locator('#table');
+      const names = inventory.locator('.row-name');
+      const view = async (name) => {
+        await page.locator('#inventory-views [data-view=' + name + ']').click();
+        assert(await inventory.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      };
+      await view('network');
+      assert.match(await inventory.innerText(), /22001/);
+      await page.keyboard.press('Control+k');
+      assert(await page.locator('#search').evaluate((el) => el === document.activeElement));
+      await page.locator('#search').fill('22001');
+      const toggle = page.locator('#inventory-toggle');
+      if (await toggle.isVisible()) await toggle.click();
+      assert(await inventory.isVisible());
+      await page.locator('#filter').selectOption('offline');
+      assert.deepEqual(await names.allTextContents(), ['Home']);
+      assert.equal(await page.locator('#search').inputValue(), '22001');
+      await page.locator('#clear-filters').click();
+      await view('hardware');
+      assert.match(await inventory.innerText(), /mipsel_24kc/);
+      await inventory.locator('.device-extra').first().click();
+      assert.equal(await page.locator('#sheet-name').innerText(), 'Home');
+      await page.keyboard.press('Escape');
+      await view('support');
+      await page.evaluate(() => {
+        state.routers.push(
+          ...Array.from({ length: 20 }, (_, i) => ({
+            ...state.routers[0],
+            name: 'Test ' + i,
+            uuid: 'fixture-' + i,
+            metrics: { cpu: i + 50, ram: 50 },
+          }))
+        );
+        render();
+      });
+      await page.locator('#inventory-size').selectOption('10');
+      assert.equal(await names.count(), 10);
+      await page.locator('#inventory-sort').selectOption('cpu');
+      assert.equal(await names.first().innerText(), 'Test 19');
+      await page.locator('#inventory-direction').click();
+      await page.locator('#pages-top').getByText('3', { exact: true }).click();
+      assert.equal(await names.last().innerText(), 'Home');
+      await page.locator('#clear-filters').click();
+      await page.evaluate(async () => await loadRouters());
+      await inventory.locator('.row-name').filter({ hasText: 'Office East' }).click();
+      await click('← К списку устройств');
+      assert.equal(await page.locator('#inventory-size').inputValue(), '10');
       await click('Office East');
       await page.waitForSelector('canvas');
       const period = page.locator('#workspace select').nth(1);

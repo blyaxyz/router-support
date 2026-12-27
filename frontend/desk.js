@@ -46,6 +46,11 @@ function matchesRouter(r, q) {
       r.uuid,
       r.name,
       r.model,
+      r.firmware,
+      r.agent_version,
+      r.ip_region,
+      r.ip_country,
+      String(r.ssh_port || ''),
       ...hardwareFields(r),
       r.mac_address,
       r.public_ip,
@@ -86,9 +91,11 @@ function initDesk() {
     };
   }
   byId('desk-search').onclick = () => {
-    overview();
-    byId('filter').value = '';
-    resetPage();
+    if (byId('overview').hidden || byId('table').hidden) {
+      overview();
+      byId('filter').value = '';
+      resetPage();
+    }
     elements.search.focus();
     elements.search.select();
   };
@@ -107,7 +114,7 @@ function initDesk() {
 }
 function filterOverview(status) {
   byId('filter').value = status;
-  elements.search.value = '';
+  if (byId('table').hidden) elements.search.value = '';
   resetPage();
   byId('fleet-head').scrollIntoView({ block: 'start' });
 }
@@ -193,9 +200,7 @@ function consentText(r) {
       ? 'Согласие до ' + new Date(r.approved * 1000).toLocaleTimeString('ru')
       : 'Нужно согласие · router-support approve';
 }
-function decorateCard(card, r) {
-  const c = customerFor(r);
-  const line = card.querySelector('.card-alerts');
+function favoriteButton(r) {
   const favorite = favorites.has(r.uuid);
   const star = action(favorite ? '★' : '☆', () => {
     favorite ? favorites.delete(r.uuid) : favorites.add(r.uuid);
@@ -205,7 +210,12 @@ function decorateCard(card, r) {
   star.title = favorite ? 'Убрать из избранного' : 'В избранное';
   star.setAttribute('aria-label', star.title);
   star.setAttribute('aria-pressed', String(favorite));
-  card.querySelector('.title-line').prepend(star);
+  return star;
+}
+function decorateCard(card, r) {
+  const c = customerFor(r);
+  const line = card.querySelector('.card-alerts');
+  card.querySelector('.title-line').prepend(favoriteButton(r));
   if (c) card.querySelector('.identity').prepend(action(c.name, () => customerPage(c), 'client-name'));
   if (operator()) card.querySelector('.details').before(action('Действия', () => actionsPage(r)));
   if (desk.muted?.[r.uuid] > sec())

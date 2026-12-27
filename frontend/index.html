@@ -62,11 +62,18 @@
     </section>
       </section>
     </section>
-    <div class="fleet-head" id="fleet-head"><h2>Роутеры</h2><nav id="shortcuts" aria-label="Быстрые фильтры"></nav>
+    <div class="fleet-head" id="fleet-head"><h2>Роутеры</h2>
+      <nav id="inventory-views" aria-label="Состав таблицы">
+        <button class="secondary" data-view="support">Поддержка</button>
+        <button class="secondary" data-view="network">Сеть</button>
+        <button class="secondary" data-view="hardware">Оборудование</button>
+      </nav>
+      <nav id="shortcuts" aria-label="Быстрые фильтры"></nav>
       <label><input id="auto" type="checkbox" checked> Автообновление · 30 с</label>
     </div>
     <section class="toolbar glass-panel">
       <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Роутер, клиент, IP, процессор, архитектура…"></label>
+      <button id="inventory-toggle" class="secondary" aria-expanded="false" aria-controls="filter inventory-order group view">Фильтры</button>
       <select id="filter" aria-label="Статус">
         <option value="">Все статусы</option><option value="online">Онлайн</option>
         <option value="degraded">Без SSH</option><option value="offline">Офлайн</option>
@@ -77,6 +84,10 @@
         <option value="name">По имени</option><option value="recent">Недавно на связи</option>
         <option value="health">Сначала низкая оценка</option><option value="oldest">Давно без связи</option>
       </select>
+      <div id="inventory-order">
+        <select id="inventory-sort" aria-label="Сортировка устройств"></select>
+        <button id="inventory-direction" class="secondary" aria-label="Изменить порядок">↑</button>
+      </div>
       <select id="group" aria-label="Группировка">
         <option value="">Без группировки</option><option value="status">По статусу</option>
         <option value="arch">По архитектуре</option><option value="model">По модели</option><option value="ip_city">По городу</option>
@@ -86,6 +97,10 @@
     </section>
     <div class="sync-row">
       <span id="summary-count"></span>
+      <select id="inventory-size" aria-label="Устройств на странице">
+        <option value="10">По 10</option><option value="25" selected>По 25</option>
+        <option value="50">По 50</option><option value="100">По 100</option>
+      </select>
       <button class="secondary" id="clear-filters" hidden>Сбросить фильтры</button>
       <nav class="session-nav home-pages" id="pages-top" aria-label="Страницы роутеров"></nav>
     </div>

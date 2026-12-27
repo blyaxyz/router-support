@@ -880,6 +880,7 @@ function accessPoints(wifi, data, enqueue) {
 }
 function deviceNavigation(root, r, tab) {
   const uuid = r.uuid;
+  if (!byId('table').hidden) root.append(action('← К списку устройств', () => overview(true, true)));
   const bar = node('div', '', 'router-tabs glass-panel');
   const tabs = [
     ['overview', 'Обзор', () => devicePage(uuid, 'overview')],
