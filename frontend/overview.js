@@ -68,8 +68,32 @@ function renderCardFacts(card, r) {
     readings.append(item);
   }
 }
+let fleetMode = 'cards';
+function setFleetMode(mode) {
+  fleetMode = ['cards', 'table', 'monitor'].includes(mode) ? mode : 'cards';
+  for (const button of byId('fleet-modes').children)
+    button.setAttribute('aria-pressed', String(button.dataset.mode === fleetMode));
+  byId('routers').hidden = fleetMode !== 'cards';
+  byId('table').hidden = fleetMode !== 'table';
+  byId('monitor').hidden = byId('monitor-tools').hidden = fleetMode !== 'monitor';
+  byId('overview').classList.toggle('table-mode', fleetMode === 'table');
+  byId('overview').classList.toggle('monitor-mode', fleetMode === 'monitor');
+}
 function initOverview() {
   initInventory();
+  const resetMonitor = setupMonitor();
+  setFleetMode(pref('fleet-mode', 'cards'));
+  for (const button of byId('fleet-modes').children) {
+    button.prepend(
+      railIcon({ cards: 'overview', table: 'routers', monitor: 'monitor' }[button.dataset.mode])
+    );
+    button.onclick = () => {
+      if (button.dataset.mode === fleetMode) return;
+      setFleetMode(button.dataset.mode);
+      storePref('fleet-mode', fleetMode);
+      resetPage();
+    };
+  }
   const menu = document.querySelector('.connection-token');
   document.addEventListener('click', (e) => {
     if (!menu.contains(e.target)) menu.open = false;
@@ -86,12 +110,20 @@ function initOverview() {
     inventoryDescending = false;
     byId('sort').value = 'name';
     byId('group').value = '';
-    filterOverview('');
+    if (fleetMode === 'monitor') {
+      byId('filter').value = '';
+      resetMonitor();
+      byId('fleet-head').scrollIntoView();
+    } else filterOverview('');
   };
 }
 function fleetSlice(rows) {
   const table = !byId('table').hidden;
-  const size = table ? Number(byId('inventory-size').value) : 6;
+  const size = table
+    ? Number(byId('inventory-size').value)
+    : fleetMode === 'monitor'
+      ? monitorPrefs.size
+      : 6;
   const pages = Math.max(1, Math.ceil(rows.length / size));
   fleetPage = Math.min(fleetPage, pages);
   const start = (fleetPage - 1) * size;
@@ -104,7 +136,9 @@ function fleetSlice(rows) {
     !byId('group').value &&
     (table
       ? byId('inventory-sort').value === 'name' && !inventoryDescending
-      : byId('sort').value === 'name');
+      : fleetMode === 'monitor'
+        ? !monitorPrefs.issues && monitorPrefs.sort === 'name'
+        : byId('sort').value === 'name');
   for (const id of ['pages-top', 'pages-bottom']) {
     const nav = byId(id);
     pageLinks(nav, fleetPage, pages, (n) => {
@@ -268,7 +302,6 @@ function renderShift() {
 const needsAttention = (r) => !(desk.muted?.[r.uuid] > sec()) && problem(r);
 function renderOverview() {
   const table = !byId('table').hidden;
-  byId('overview').classList.toggle('table-mode', table);
   const routers = state.routers;
   for (const key of ['total', 'online', 'degraded', 'offline'])
     trend(
@@ -278,7 +311,7 @@ function renderOverview() {
     );
   const clusters = byId('cluster-list');
   clusters.replaceChildren();
-  if (!table) {
+  if (fleetMode === 'cards') {
     incidentList(clusters);
     renderTriage();
     renderShift();

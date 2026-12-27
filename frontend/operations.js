@@ -14,7 +14,7 @@ const taskStates = {
   cancelled: 'Отменено',
 };
 function toolPage(r, title, tab) {
-  const root = page(title + ' · ' + r.name, 'Устройства');
+  const root = page(title + ' · ' + r.name, 'Обзор');
   deviceNavigation(
     root,
     r,
@@ -957,10 +957,8 @@ function deviceNavigation(root, r, tab) {
   rememberDevice(uuid);
   root.classList.add('device-layout');
   const crumbs = node('div', '', 'device-crumbs');
-  const table = !byId('table').hidden;
-  crumbs.append(
-    action(table ? '← К списку устройств' : '← К обзору', () => overview(table, true), 'quiet-action')
-  );
+  const back = { cards: '← К обзору', table: '← К списку устройств', monitor: '← К мониторингу' };
+  crumbs.append(action(back[fleetMode], () => overview(true), 'quiet-action'));
   const related = r.client_id && state.routers.filter((x) => x.client_id === r.client_id);
   if (related?.length > 1)
     crumbs.append(

@@ -298,17 +298,27 @@ const { chromium } = require('playwright-core'),
       const click = async (text) =>
         page.getByRole('button', { name: text, exact: true }).first().click();
 
+      const mode = async (name) => {
+        const button = page.locator('#fleet-modes [data-mode="' + name + '"]');
+        await button.click();
+        assert.equal(await button.getAttribute('aria-pressed'), 'true');
+        assert(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          name + ' overflow ' + width
+        );
+      };
+      assert(!(await page.locator('#auto').isChecked()));
       const mobile = width <= 980;
       const navigate = async (title) => {
         if (mobile) await page.locator('#rail-open').click();
         await page.locator('#nav').getByRole('button', { name: title, exact: true }).click();
         assert(!(await page.locator('#rail-drawer').isVisible()));
       };
-      assert.equal(await page.locator('#nav .rail-item').count(), 13);
+      assert.equal(await page.locator('#nav .rail-item').count(), 11);
       await page.locator('#rail-overview[aria-current="page"]').waitFor({ state: 'attached' });
       await page.locator('#rail-updates .rail-count:not([hidden])').waitFor({ state: 'attached' });
       if (mobile) {
-        await page.locator('#quick-nav [data-section="Устройства"]').click();
+        await page.locator('#quick-nav [data-section="Сессии"]').click();
         await page.locator('#quick-nav [data-section="Обзор"]').click();
         await page.locator('#rail-open').click();
         assert.equal(await page.locator('#rail-open').getAttribute('aria-expanded'), 'true');
@@ -544,8 +554,12 @@ const { chromium } = require('playwright-core'),
         .locator('#server-controls')
         .getByText(/Сервер обновлён/)
         .waitFor();
-      await navigate('Мониторинг');
-      await page.locator('.monitor-tools input[type=search]').fill('office');
+      await navigate('Обзор');
+      await page.locator('#search').fill('office');
+      await mode('table');
+      assert.equal(await page.locator('.inventory-row').count(), 1);
+      await mode('monitor');
+      assert.equal(await page.locator('#search').inputValue(), 'office');
       const display = page.locator('.monitor-tools select').first();
       await display.selectOption('table');
       assert.equal(await page.locator('.monitor-list tbody tr').count(), 1);
@@ -556,6 +570,11 @@ const { chromium } = require('playwright-core'),
       assert(
         await page.locator('.monitor-groups').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
       );
+      await page.locator('.monitor-name').click();
+      await click('← К мониторингу');
+      assert.equal(await page.locator('.monitor-device').count(), 1);
+      await page.locator('#clear-filters').click();
+      await mode('cards');
       await navigate('Клиенты');
       await page.locator('.customer-row').first().waitFor();
       assert.equal(await page.locator('.customer-row').count(), width <= 600 ? 5 : 10);
@@ -624,7 +643,8 @@ const { chromium } = require('playwright-core'),
       await page.getByLabel('Статус сессии').selectOption('failed');
       await history.getByText('1–1 из 1').waitFor();
       assert.equal(await history.locator('details').count(), 1);
-      await navigate('Устройства');
+      await navigate('Обзор');
+      await mode('table');
       const inventory = page.locator('#table');
       const names = inventory.locator('.row-name');
       const view = async (name) => {
@@ -818,6 +838,20 @@ const { chromium } = require('playwright-core'),
       await page.getByText('98 / 100', { exact: true }).waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       if (width === 1440) {
+        await page.clock.install();
+        await page.reload();
+        await page.locator('#table .row-name').first().waitFor();
+        const revisionBefore = await page.evaluate(() => revision);
+        await page.clock.fastForward(31000);
+        assert.equal(await page.evaluate(() => revision), revisionBefore);
+        await page.locator('#refresh').click();
+        await page.waitForFunction(() => !loading);
+        assert.equal(await page.evaluate(() => revision), revisionBefore + 1);
+        await page.locator('#auto').check();
+        await page.clock.fastForward(31000);
+        await page.waitForFunction(() => !loading);
+        assert.equal(await page.evaluate(() => revision), revisionBefore + 2);
+        await page.locator('#auto').uncheck();
         for (actor of [
           { role: 'observer', name: 'viewer' },
           { role: 'engineer', name: 'tech', scope: r.uuid },
@@ -828,14 +862,7 @@ const { chromium } = require('playwright-core'),
             .locator('#nav .rail-item')
             .evaluateAll((items) => items.map((b) => b.dataset.section));
           const extra = actor.role === 'observer' ? [] : ['Задачи', 'Копии'];
-          assert.deepEqual(sections, [
-            'Обзор',
-            'Устройства',
-            'Мониторинг',
-            'Сессии',
-            ...extra,
-            'Обновления',
-          ]);
+          assert.deepEqual(sections, ['Обзор', 'Сессии', ...extra, 'Обновления']);
         }
       }
       assert.deepEqual(errors, []);

@@ -92,20 +92,15 @@ function page(title, key) {
   workspace.append(area);
   return area;
 }
-function overview(table = false, restore = false) {
+function overview(restore = false) {
   clearDeviceURL();
   viewRevision++;
   refreshPage = null;
   workspace.replaceChildren();
   workspace.hidden = true;
   byId('overview').hidden = false;
-  const title = document.querySelector('.hero');
-  title.hidden = false;
-  title.textContent = table ? 'Устройства' : 'Обзор сети';
-  markSection(table ? 'Устройства' : 'Обзор');
-  byId('table').hidden = !table;
-  byId('routers').hidden = table;
-  byId('view').textContent = table ? 'Карточки' : 'Таблица';
+  document.querySelector('.hero').hidden = false;
+  markSection('Обзор');
   if (restore) render();
   else resetPage();
   window.scrollTo(0, restore ? inventoryScroll : 0);
@@ -401,62 +396,49 @@ function metric(router, key) {
   if (key === 'ram' && router.ram_mb) return value + ' / ' + router.ram_mb + ' МиБ';
   return value.toLocaleString('ru') + ' ' + metrics[key][1];
 }
-function monitorPage() {
-  const root = page('Мониторинг', 'Мониторинг');
-  const controls = node('div', '', 'monitor-tools');
-  const search = node('input');
-  search.type = 'search';
-  search.placeholder = 'Имя, модель или IP';
-  search.setAttribute('aria-label', 'Поиск по устройствам');
-  const count = node('small');
-  controls.append(search, count, action('Обновить', loadRouters));
-  const list = node('div', '', 'monitor-list');
-  root.append(controls, list);
-  const monitorRows = setupMonitor(controls, search, list, () => refreshReadings());
-  function refreshReadings() {
-    const query = search.value.trim().toLowerCase();
-    const rows = monitorRows(query);
-    count.textContent = 'Найдено · ' + monitorPrefs.total;
-    if (monitorPrefs.mode === 'table') return compactMonitor(list, rows);
-    const cards = document.createDocumentFragment();
-    if (!rows.length) cards.append(node('p', 'Нет подходящих устройств'));
-    for (const r of rows) {
-      const section = block(cards);
-      section.classList.add('monitor-device');
-      const heading = node('div', '', 'monitor-heading');
-      const name = action(r.name, () => devicePage(r.uuid), 'monitor-name');
-      name.title = 'Открыть графики и обслуживание';
-      heading.append(
-        name,
-        node('span', labels[r.status], 'status ' + r.status),
-        node('small', r.sample_at ? 'Измерено ' + readableTime(r.sample_at) : 'Нет измерений')
-      );
-      section.append(heading);
-      if (stale(r)) heading.append(node('small', 'Устарело', 'stale'));
-      if (!r.sample_at) continue;
-      const groups = node('div', '', 'monitor-groups');
-      for (const [title, keys] of [
-        ['Система', ['cpu', 'ram', 'flash', 'temp']],
-        ['Сеть', ['rx', 'tx', 'ping', 'loss']],
-        ['Устройство и службы', ['uptime', 'wifi', 'v2raya', 'nfqws2']],
-      ]) {
-        const group = node('div');
-        const readings = node('dl');
-        for (const key of keys) {
-          const line = node('div');
-          line.append(node('dt', metrics[key][0]), node('dd', metric(r, key), readingClass(r, key)));
-          readings.append(line);
-        }
-        group.append(node('h4', title), readings);
-        groups.append(group);
-      }
-      section.append(groups);
+function renderMonitor(rows) {
+  const list = byId('monitor');
+  if (list.hidden || !rows.length) return list.replaceChildren();
+  if (monitorPrefs.mode === 'table') return compactMonitor(list, rows);
+  const cards = document.createDocumentFragment();
+  let group = '';
+  for (const r of rows) {
+    if (group !== groupName(r)) {
+      group = groupName(r);
+      cards.append(node('h3', group));
     }
-    list.replaceChildren(cards);
+    const section = block(cards);
+    section.classList.add('monitor-device');
+    const heading = node('div', '', 'monitor-heading');
+    const name = action(r.name, () => devicePage(r.uuid), 'monitor-name');
+    name.title = 'Открыть графики и обслуживание';
+    heading.append(
+      name,
+      node('span', labels[r.status], 'status ' + r.status),
+      node('small', r.sample_at ? 'Измерено ' + readableTime(r.sample_at) : 'Нет измерений')
+    );
+    section.append(heading);
+    if (stale(r)) heading.append(node('small', 'Устарело', 'stale'));
+    if (!r.sample_at) continue;
+    const groups = node('div', '', 'monitor-groups');
+    for (const [title, keys] of [
+      ['Система', ['cpu', 'ram', 'flash', 'temp']],
+      ['Сеть', ['rx', 'tx', 'ping', 'loss']],
+      ['Устройство и службы', ['uptime', 'wifi', 'v2raya', 'nfqws2']],
+    ]) {
+      const group = node('div');
+      const readings = node('dl');
+      for (const key of keys) {
+        const line = node('div');
+        line.append(node('dt', metrics[key][0]), node('dd', metric(r, key), readingClass(r, key)));
+        readings.append(line);
+      }
+      group.append(node('h4', title), readings);
+      groups.append(group);
+    }
+    section.append(groups);
   }
-  refreshPage = refreshReadings;
-
-  refreshReadings();
+  list.replaceChildren(cards);
 }
 function drawGraph(panel, data, key, hours) {
   panel.replaceChildren();
@@ -501,7 +483,7 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
     tab = 'overview';
   let r = state.routers.find((row) => row.uuid === uuid);
   if (!r) return overview();
-  const root = page(r.name, 'Устройства');
+  const root = page(r.name, 'Обзор');
   deviceNavigation(root, r, tab);
   const diagnosticActions = node('div', '', 'diagnostic-controls');
   function syncDiagnostic() {
@@ -1504,7 +1486,7 @@ function setupRail() {
       count.setAttribute('aria-hidden', 'true');
       b.append(railIcon(id), node('span', title, 'rail-text'), count);
       part.append(b);
-      if (group === 'Сеть') {
+      if (['overview', 'sessions', 'updates'].includes(id)) {
         const shortcut = action('', go, 'rail-item');
         shortcut.dataset.section = title;
         shortcut.append(railIcon(id), node('span', title));
@@ -1513,11 +1495,7 @@ function setupRail() {
     }
     nav.append(part);
   }
-  section('Сеть', [
-    ['overview', 'Обзор', () => overview()],
-    ['routers', 'Устройства', () => overview(true)],
-    ['monitor', 'Мониторинг', monitorPage],
-  ]);
+  section('Сеть', [['overview', 'Обзор', () => overview()]]);
   const support = [];
   if (canCustomers())
     support.push(['customers', 'Клиенты', clientsPage], ['tickets', 'Заявки', ticketsPage]);
@@ -1556,7 +1534,6 @@ async function startWorkspace() {
     profile = await api('/api/accounts/me');
     document.body.dataset.role = profile.role;
     setupRail();
-    byId('view').onclick = () => overview(byId('table').hidden);
     if (admin()) loadConnectionToken();
     byId('check-releases').hidden = !admin();
     initDesk();

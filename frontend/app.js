@@ -92,11 +92,12 @@ function selectRouters() {
   const rows = state.routers.filter(r=>(!status || r.status===status ||
       status==='updates'&&r.agent_update || status==='favorites'&&favorites.has(r.uuid)||
       status==='recent'&&recent.includes(r.uuid)||status==='sessions'&&state.sessions.has(r.uuid)||
-      status==='telemetry'&&r.status==='online'&&stale(r)||status==='issues'&&needsAttention(r)) && matchesRouter(r,query));
+      status==='telemetry'&&r.status==='online'&&stale(r)||status==='issues'&&needsAttention(r)) && (fleetMode !== 'monitor' || !monitorPrefs.issues || problem(r)) && matchesRouter(r,query));
   rows.sort((a, b) => {
     const group = collator.compare(groupName(a), groupName(b));
     if (group) return group;
-    if(!byId('table').hidden)return compareInventory(a,b);
+    if(fleetMode === 'table') return compareInventory(a,b);
+    if(fleetMode === 'monitor') return compareReadings(a,b);
     if(status==='recent')return recent.indexOf(a.uuid)-recent.indexOf(b.uuid)
     if(sort==='health')return (a.health?.value??101)-(b.health?.value??101)||collator.compare(a.name,b.name)
     if (sort !== 'name') {
@@ -313,6 +314,7 @@ function render() {
   }
   elements.routers.replaceChildren(cards);
   renderTable(filtered);
+  renderMonitor(filtered);
   elements.total.textContent = state.routers.length;
   elements.online.textContent = state.routers.filter((router) => router.status === 'online').length;
   elements.degraded.textContent = state.routers.filter((router) => router.status === 'degraded').length;

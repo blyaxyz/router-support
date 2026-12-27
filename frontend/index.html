@@ -55,6 +55,14 @@
     <div id="on-duty" hidden></div>
     <div id="workspace" hidden></div>
     <div id="overview">
+    <div class="fleet-switch">
+      <nav id="fleet-modes" aria-label="Вид обзора">
+        <button class="secondary" data-mode="cards">Карточки</button>
+        <button class="secondary" data-mode="table">Таблица</button>
+        <button class="secondary" data-mode="monitor">Мониторинг</button>
+      </nav>
+      <label><input id="auto" type="checkbox" autocomplete="off"> Автообновление · 30 с</label>
+    </div>
     <section class="summary" aria-label="Сводка">
       <article class="metric metric-total"><div class="metric-icon">⌁</div><div><span id="total">—</span><small>Всего устройств</small></div></article>
       <article class="metric metric-online"><div class="metric-icon">●</div><div><span id="online">—</span><small>Онлайн</small></div></article>
@@ -77,12 +85,13 @@
         <button class="secondary" data-view="network">Сеть</button>
         <button class="secondary" data-view="hardware">Оборудование</button>
       </nav>
+      <div id="monitor-tools" class="monitor-tools" hidden></div>
       <nav id="shortcuts" aria-label="Быстрые фильтры"></nav>
-      <label><input id="auto" type="checkbox" checked> Автообновление · 30 с</label>
+
     </div>
     <section class="toolbar glass-panel">
       <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Роутер, клиент, IP, процессор, архитектура…"></label>
-      <button id="inventory-toggle" class="secondary" aria-expanded="false" aria-controls="filter inventory-order group view">Фильтры</button>
+      <button id="inventory-toggle" class="secondary" aria-expanded="false" aria-controls="filter inventory-order group">Фильтры</button>
       <select id="filter" aria-label="Статус">
         <option value="">Все статусы</option><option value="online">Онлайн</option>
         <option value="degraded">Без SSH</option><option value="offline">Офлайн</option>
@@ -101,7 +110,7 @@
         <option value="">Без группировки</option><option value="status">По статусу</option>
         <option value="arch">По архитектуре</option><option value="model">По модели</option><option value="ip_city">По городу</option>
       </select>
-      <button id="view" class="secondary">Таблица</button>
+
 
     </section>
     <div class="sync-row">
@@ -123,6 +132,7 @@
       <p class="pending-help">Удалённые или неизвестные агенты, которые продолжают обращаться к серверу.</p>
       <div id="pending-connections" class="pending-list"></div>
     </section>
+    <div class="monitor-list" id="monitor" hidden></div>
     <div id="table" hidden></div>
     <section id="routers" class="grid" aria-live="polite"></section>
     <nav id="pages-bottom" class="session-nav home-pages" aria-label="Страницы списка"></nav>

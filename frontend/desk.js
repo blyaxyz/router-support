@@ -70,11 +70,11 @@ function matchesRouter(r, q) {
   );
 }
 function initDesk() {
-  initOverview();
   favorites = new Set(pref('favorites', []));
   recent = pref('recent', []);
   pinned = new Set(pref('pins', []));
-  monitorPrefs = { page: 1, size: 25, sort: 'name', mode: 'cards', ...pref('monitor', {}), query: '' };
+  monitorPrefs = { size: 25, sort: 'name', mode: 'cards', ...pref('monitor', {}) };
+  initOverview();
   ['filter', 'sort', 'group'].forEach(
     (id, i) => (byId(id).value = pref('filters', [])[i] ?? byId(id).value)
   );
@@ -91,11 +91,7 @@ function initDesk() {
     };
   }
   byId('desk-search').onclick = () => {
-    if (byId('overview').hidden || byId('table').hidden) {
-      overview();
-      byId('filter').value = '';
-      resetPage();
-    }
+    if (byId('overview').hidden) overview();
     elements.search.focus();
     elements.search.select();
   };
@@ -114,7 +110,6 @@ function initDesk() {
 }
 function filterOverview(status) {
   byId('filter').value = status;
-  if (byId('table').hidden) elements.search.value = '';
   resetPage();
   byId('fleet-head').scrollIntoView({ block: 'start' });
 }
@@ -410,14 +405,13 @@ function deviceDesk(rail, r) {
     })
     .catch((e) => (stats.textContent = e.message));
 }
-function setupMonitor(controls, search, list, refresh) {
+function setupMonitor() {
+  const controls = byId('monitor-tools');
   const m = monitorPrefs;
-  search.value = m.query;
-  search.placeholder = 'Клиент, телефон, роутер или IP';
   const mode = choice(
     [
-      ['cards', 'Карточки'],
-      ['table', 'Таблица'],
+      ['cards', 'Подробно'],
+      ['table', 'Сводная таблица'],
     ],
     m.mode
   );
@@ -440,43 +434,37 @@ function setupMonitor(controls, search, list, refresh) {
     ],
     m.sort
   );
+  mode.setAttribute('aria-label', 'Вид мониторинга');
+  sort.setAttribute('aria-label', 'Сортировка мониторинга');
+  size.setAttribute('aria-label', 'Роутеров на странице мониторинга');
   controls.append(mode, sort, size);
   const issues = check(controls, 'Только проблемные', m.issues);
-  const nav = node('div', '', 'session-nav');
-  list.after(nav);
   function update() {
-    Object.assign(m, {
-      page: 1,
+    monitorPrefs = {
       mode: mode.value,
       sort: sort.value,
       issues: issues.checked,
       size: Number(size.value),
-      query: search.value,
-    });
-    storePref('monitor', { ...m, query: '' });
-    refresh();
+    };
+    storePref('monitor', monitorPrefs);
+    resetPage();
   }
   for (const el of [mode, size, sort, issues]) el.onchange = update;
-  search.addEventListener('input', update);
-  return (query) => {
-    const rows = state.routers.filter((r) => (!m.issues || problem(r)) && matchesRouter(r, query));
-    const val = (r) =>
-      stale(r)
-        ? -1
-        : m.sort === 'ram' && r.ram_mb
-          ? (r.metrics?.ram ?? -1) / r.ram_mb
-          : (r.metrics?.[m.sort] ?? -1);
-    rows.sort((a, b) => (m.sort === 'name' ? collator.compare(a.name, b.name) : val(b) - val(a)));
-    m.total = rows.length;
-    const pages = Math.max(1, Math.ceil(rows.length / m.size));
-    m.page = Math.min(pages, m.page);
-    pageLinks(nav, m.page, pages, (n) => {
-      m.page = n;
-      refresh();
-      controls.scrollIntoView();
-    });
-    return rows.slice((m.page - 1) * m.size, m.page * m.size);
+  return () => {
+    sort.value = 'name';
+    issues.checked = false;
+    update();
   };
+}
+function compareReadings(a, b) {
+  const { sort } = monitorPrefs;
+  const val = (r) =>
+    stale(r)
+      ? -1
+      : sort === 'ram' && r.ram_mb
+        ? (r.metrics?.ram ?? -1) / r.ram_mb
+        : (r.metrics?.[sort] ?? -1);
+  return (sort === 'name' ? 0 : val(b) - val(a)) || collator.compare(a.name, b.name);
 }
 function compactMonitor(list, rows) {
   const next = document.createDocumentFragment();
@@ -497,6 +485,18 @@ function compactMonitor(list, rows) {
       ),
     ])
   );
+  if (byId('group').value) {
+    const body = next.querySelector('tbody');
+    let group = '';
+    Array.from(body.rows).forEach((row, i) => {
+      if (group === groupName(rows[i])) return;
+      group = groupName(rows[i]);
+      const cell = body.insertRow(row.sectionRowIndex).insertCell();
+      cell.colSpan = row.cells.length;
+      cell.className = 'inventory-group';
+      cell.textContent = group;
+    });
+  }
   replaceListing(list, next);
 }
 const caseStates = [
