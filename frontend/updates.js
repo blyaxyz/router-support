@@ -44,6 +44,7 @@ function renderReleaseSummary() {
   const info = releaseStatus;
   if (!info) return;
   const count = state.routers.filter((r) => r.agent_update).length;
+  railCount('updates', count + Number(Boolean(info.server_update)), 'Доступно обновлений');
   const summary = [];
   clearTimeout(serverTimer);
   if (serverBusy(info)) {

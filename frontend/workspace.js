@@ -86,7 +86,7 @@ function page(title, key) {
   byId('overview').hidden = true;
   document.querySelector('.hero').hidden = true;
   workspace.replaceChildren(node('h1', title));
-  for (const b of nav.children) b.classList.toggle('active', b.textContent === key);
+  markSection(key);
   window.scrollTo(0, 0);
   const area = node('div', '', 'work-area');
   workspace.append(area);
@@ -102,8 +102,7 @@ function overview(table = false, restore = false) {
   const title = document.querySelector('.hero');
   title.hidden = false;
   title.textContent = table ? 'Устройства' : 'Обзор сети';
-  for (const b of nav.children)
-    b.classList.toggle('active', b.textContent === (table ? 'Устройства' : 'Обзор'));
+  markSection(table ? 'Устройства' : 'Обзор');
   byId('table').hidden = !table;
   byId('routers').hidden = table;
   byId('view').textContent = table ? 'Карточки' : 'Таблица';
@@ -1393,36 +1392,170 @@ async function updatePage() {
   }
   await refresh(jobs.items);
 }
+const railPaths = {
+  overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  routers: 'M5 13h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2 M6 13V5m12 8V5M7 16.5h.1m3 0h.1m4 0h3',
+  monitor: 'M2 12h5l3-8 4 16 3-8h5',
+  customers:
+    'M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M3 20v-1a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v1 M18 5a4 4 0 0 1 0 7m2 3q2 1 2 4',
+  tickets: 'M3 4h18v13H9l-5 4v-4H3z M7 9h10M7 13h6',
+  sessions: 'M3 4h18v16H3z M7 9l3 3-3 3m6 0h4',
+  tasks: 'M3 6l2 2 3-4m3 2h10M3 13l2 2 3-4m3 2h10M4 20h3m4 0h10',
+  backups: 'M3 5h18v4H3z M5 9v11h14V9 M10 13h4',
+  updates: 'M20 9a9 9 0 0 0-15-3L3 9m0-5v5h5m-4 6a9 9 0 0 0 15 3l2-3m0 5v-5h-5',
+  server: 'M3 4h18v6H3z M3 14h18v6H3z M7 7h.1M7 17h.1',
+  journal: 'M5 3h14v18H5z M9 8h6m-6 4h6m-6 4h4',
+  move: 'M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4',
+  access: 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M9 11l2 2 4-4',
+  collapse: 'M3 4h18v16H3z M9 4v16m7-11-3 3 3 3',
+  menu: 'M3 6h18M3 12h18M3 18h18',
+  close: 'M6 6l12 12M6 18 18 6',
+  light:
+    'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+  dark: 'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z',
+  exit: 'M10 4H4v16h6 M9 12h12m-5-5 5 5-5 5',
+};
+function railIcon(key) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', railPaths[key]);
+  svg.append(path);
+  return svg;
+}
+function markSection(key) {
+  for (const b of document.querySelectorAll('[data-section]')) {
+    if (b.dataset.section === key) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
+  byId('rail-open').classList.toggle('selected', !byId('quick-nav').querySelector('[aria-current]'));
+}
+function railCount(id, count, description) {
+  const button = byId('rail-' + id);
+  if (!button) return;
+  const badge = button.querySelector('.rail-count');
+  badge.textContent = count > 99 ? '99+' : count || '';
+  badge.hidden = !count;
+  button.title = button.dataset.section + (count ? ' · ' + description + ' ' + count : '');
+  button.setAttribute('aria-description', count ? description + ' ' + count : '');
+}
+function setupRail() {
+  const rail = byId('rail'),
+    drawer = byId('rail-drawer'),
+    quick = byId('quick-nav');
+  const compact = byId('rail-toggle'),
+    open = byId('rail-open'),
+    theme = byId('theme');
+  const mobile = matchMedia('(max-width:980px)');
+  const role = admin() ? 'Администратор' : operator() ? 'Инженер' : 'Наблюдатель';
+  const identity = byId('identity');
+  identity.title = profile.name + ' · ' + role;
+  identity.append(node('b', profile.name), node('small', role));
+  function label(b, text) {
+    b.title = text;
+    b.setAttribute('aria-label', text);
+  }
+  let collapsed = pref('compact-menu', false) === true;
+  function layout() {
+    if (drawer.open) drawer.close();
+    if (mobile.matches && !drawer.contains(rail)) drawer.append(rail);
+    if (!mobile.matches && drawer.contains(rail)) quick.after(rail);
+    const mini = !mobile.matches && collapsed;
+    document.body.classList.toggle('compact-menu', mini);
+    compact.replaceChildren(railIcon(mobile.matches ? 'close' : 'collapse'));
+    label(compact, mobile.matches ? 'Закрыть меню' : mini ? 'Развернуть меню' : 'Свернуть меню');
+    if (mobile.matches) compact.removeAttribute('aria-expanded');
+    else compact.setAttribute('aria-expanded', String(!mini));
+  }
+  compact.onclick = () => {
+    if (mobile.matches) return drawer.close();
+    collapsed = !collapsed;
+    storePref('compact-menu', collapsed);
+    layout();
+  };
+  open.append(railIcon('menu'), node('span', 'Меню'));
+  open.onclick = () => {
+    drawer.showModal();
+    open.setAttribute('aria-expanded', 'true');
+    nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+  };
+  drawer.onclose = () => open.setAttribute('aria-expanded', 'false');
+  drawer.onclick = (e) => {
+    if (e.target === drawer) drawer.close();
+  };
+  mobile.addEventListener('change', layout);
+  function section(group, items) {
+    const part = node('div', '', 'rail-group');
+    part.setAttribute('role', 'group');
+    part.setAttribute('aria-label', group);
+    part.append(node('div', group, 'rail-label'));
+    for (const [id, title, handler] of items) {
+      const go = () => {
+        if (drawer.open) drawer.close();
+        return handler();
+      };
+      const b = action('', go, 'rail-item');
+      b.id = 'rail-' + id;
+      b.dataset.section = title;
+      label(b, title);
+      const count = node('span', '', 'rail-count');
+      count.hidden = true;
+      count.setAttribute('aria-hidden', 'true');
+      b.append(railIcon(id), node('span', title, 'rail-text'), count);
+      part.append(b);
+      if (group === 'Сеть') {
+        const shortcut = action('', go, 'rail-item');
+        shortcut.dataset.section = title;
+        shortcut.append(railIcon(id), node('span', title));
+        quick.insertBefore(shortcut, open);
+      }
+    }
+    nav.append(part);
+  }
+  section('Сеть', [
+    ['overview', 'Обзор', () => overview()],
+    ['routers', 'Устройства', () => overview(true)],
+    ['monitor', 'Мониторинг', monitorPage],
+  ]);
+  const support = [];
+  if (canCustomers())
+    support.push(['customers', 'Клиенты', clientsPage], ['tickets', 'Заявки', ticketsPage]);
+  support.push(['sessions', 'Сессии', sessionsPage]);
+  if (operator()) support.push(['tasks', 'Задачи', tasksPage]);
+  section('Поддержка', support);
+  const system = [];
+  if (operator()) system.push(['backups', 'Копии', () => backupPage()]);
+  system.push(['updates', 'Обновления', updatePage]);
+  if (admin())
+    system.push(
+      ['server', 'Сервер', serverPage],
+      ['journal', 'Журнал', () => byId('open-logs').click()],
+      ['move', 'Переезд', migrationPage],
+      ['access', 'Доступ', accessPage]
+    );
+  section('Система', system);
+  function appearance(light) {
+    document.body.classList.toggle('light', light);
+    theme.replaceChildren(railIcon(light ? 'dark' : 'light'));
+    label(theme, light ? 'Тёмная тема' : 'Светлая тема');
+  }
+  theme.onclick = () => {
+    const light = !document.body.classList.contains('light');
+    appearance(light);
+    localStorage.setItem('appearance', light ? 'light' : 'dark');
+  };
+  appearance(localStorage.getItem('appearance') === 'light');
+  byId('signout').append(railIcon('exit'));
+  byId('signout').onclick = () => byId('logout').click();
+  layout();
+}
+
 async function startWorkspace() {
   try {
     profile = await api('/api/accounts/me');
     document.body.dataset.role = profile.role;
-    byId('identity').textContent = profile.name + ' · ' + profile.role;
-    const sections = [
-      ['Обзор', () => overview()],
-      ['Устройства', () => overview(true)],
-      ['Мониторинг', monitorPage],
-    ];
-    if (operator() && !profile.scope) sections.push(['Клиенты', clientsPage]);
-    if (canCustomers()) sections.push(['Заявки', ticketsPage]);
-    sections.push(['Сессии', sessionsPage]);
-    if (operator()) sections.push(['Задачи', tasksPage]);
-    if (operator()) sections.push(['Копии', () => backupPage()]);
-    sections.push(['Обновления', updatePage]);
-    if (admin())
-      sections.push(
-        ['Сервер', serverPage],
-        ['Журнал', () => byId('open-logs').click()],
-        ['Переезд', migrationPage],
-        ['Доступ', accessPage]
-      );
-    for (const [title, handler] of sections) nav.append(action(title, handler));
-    byId('theme').onclick = () => {
-      document.body.classList.toggle('light');
-      localStorage.setItem('appearance', document.body.classList.contains('light') ? 'light' : 'dark');
-    };
-    document.body.classList.toggle('light', localStorage.getItem('appearance') === 'light');
-    byId('signout').onclick = () => byId('logout').click();
+    setupRail();
     byId('view').onclick = () => overview(byId('table').hidden);
     if (admin()) loadConnectionToken();
     byId('check-releases').hidden = !admin();

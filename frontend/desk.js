@@ -241,6 +241,8 @@ function decorateCard(card, r) {
   renderCardFacts(card, r);
 }
 function renderDesk() {
+  railCount('tickets', desk.open_count, 'Открытых заявок');
+  railCount('sessions', state.sessions.size, 'Активных сессий');
   if (termDialog.open) terminalMetrics();
   const inbox = byId('inbox');
   inbox.textContent = 'Уведомления · ' + (desk.alerts || []).filter((a) => !a.ended).length;
