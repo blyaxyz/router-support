@@ -230,9 +230,7 @@ function render() {
       cards.append(heading);
     }
     const card = elements.template.content.cloneNode(true);
-    card.querySelector('h2').textContent = router.name;
     decorateCard(card,router);
-    card.querySelector('.cpu-details').append(cpuSummary(router));
     const name=card.querySelector('h2')
     name.replaceChildren(action(router.name,()=>devicePage(router.uuid),'device-name'))
     card.querySelector('.model').textContent = router.model || 'Модель не определена';
@@ -242,15 +240,7 @@ function render() {
     const extra = card.querySelector('.device-extra');
     extra.open = expanded.has(router.uuid);
     if (router.notes || drafts.has(router.uuid)) extra.querySelector('summary').textContent += ' •';
-    const readings = card.querySelector('.quick-metrics');
-    for (const key of ['cpu', 'ram', 'uptime', 'wifi']) {
-      const item = node('div');
-      item.append(node('dt', metrics[key][0]), node('dd', metric(router, key)));
-      readings.append(item);
-    }
-    readings.title = router.sample_at ? 'Измерено ' + readableTime(router.sample_at) : 'Нет измерений';
     card.querySelector('.mac').textContent = router.mac_address || '—';
-    card.querySelector('.public-ip').textContent = router.public_ip || '—';
     card.querySelector('.ip-location').textContent = [
       router.ip_country, router.ip_region, router.ip_city,
     ].filter(Boolean).join(', ') || '—';
@@ -263,9 +253,8 @@ function render() {
       : 'Туннель не подключён';
     card.querySelector('.seen').textContent = relativeTime(router.last_seen);
     const badge = card.querySelector('.status');
-    badge.textContent = {
-      online: 'Онлайн', degraded: 'Нет SSH-туннеля', offline: 'Офлайн',
-    }[router.status] || router.status;
+    badge.textContent = labels[router.status] + (router.status_since ? ' · ' + duration(router.status_since) : '');
+    badge.setAttribute('aria-label', badge.textContent + ' · История связи');
     badge.classList.add(router.status);
     badge.title = 'Показать состояние SSH и историю связи';
     badge.onclick = () => showHistory(router);
@@ -274,11 +263,6 @@ function render() {
     const journal = card.querySelector('.router-journal');
     journal.hidden = !admin();
     journal.onclick = () => openJournal(router.uuid);
-    card.querySelector('.history').onclick = () => showHistory(router);
-    if (router.status_since) {
-      card.querySelector('.availability span').textContent =
-        labels[router.status] + ' · ' + duration(router.status_since);
-    }
     notes.value = drafts.get(router.uuid) ?? router.notes ?? '';
     const caption = card.querySelector('.notes-label span');
     function updateDraft() {
@@ -309,7 +293,16 @@ function render() {
       button.disabled=!admin();
       if(admin())button.textContent+=' · Завершить';
     }
-    button.addEventListener('click', () => finishOrStart(router, button));
+    if (!session && router.status !== 'online') {
+      button.disabled = false;
+      button.title = 'Показать состояние SSH и историю связи';
+      button.classList.add('secondary');
+      button.textContent = router.status === 'offline' ? 'История связи' : 'Диагностика SSH';
+      button.onclick = () => showHistory(router);
+    } else {
+      button.onclick = () => finishOrStart(router, button);
+    }
+    if (session) button.classList.add('end-session');
     if (session) {
       if (session.external) {
         const notice = card.querySelector('.session-notice');
@@ -341,7 +334,7 @@ function render() {
         links.append(ssh, scp);
       }
     }
-    card.querySelector('.details').onclick = () => devicePage(router.uuid);
+    card.querySelector('.details').onclick = () => devicePage(router.uuid, 'charts');
     if (profile.role === 'observer') notes.readOnly = true;
     cards.append(card);
   }

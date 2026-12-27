@@ -195,7 +195,7 @@ function consentText(r) {
 }
 function decorateCard(card, r) {
   const c = customerFor(r);
-  const line = node('div', '', 'client-line');
+  const line = card.querySelector('.card-alerts');
   const favorite = favorites.has(r.uuid);
   const star = action(favorite ? '★' : '☆', () => {
     favorite ? favorites.delete(r.uuid) : favorites.add(r.uuid);
@@ -203,14 +203,32 @@ function decorateCard(card, r) {
     render();
   });
   star.title = favorite ? 'Убрать из избранного' : 'В избранное';
-  line.append(star);
-  if (r.health) line.append(node('small', healthText(r)));
-  if (c) line.append(action(c.name, () => customerPage(c)));
-  if (operator()) line.append(action('Действия', () => actionsPage(r)));
+  star.setAttribute('aria-label', star.title);
+  star.setAttribute('aria-pressed', String(favorite));
+  card.querySelector('.title-line').prepend(star);
+  if (c) card.querySelector('.identity').prepend(action(c.name, () => customerPage(c), 'client-name'));
+  if (operator()) card.querySelector('.details').before(action('Действия', () => actionsPage(r)));
+  if (desk.muted?.[r.uuid] > sec())
+    line.append(node('small', 'Обслуживание до ' + readableTime(desk.muted[r.uuid])));
+  if (r.status === 'degraded') {
+    const report = r.tunnel_diag;
+    const reason =
+      r.tunnel_status === 'connected'
+        ? 'Порт открыт, SSH не отвечает'
+        : report?.port && report.port !== r.ssh_port
+          ? 'Порт агента отличается от назначенного'
+          : sshReasons[report?.reason]?.split('. ')[0] ||
+            tunnelPhases[report?.phase] ||
+            'Агент на связи, туннель недоступен';
+    line.append(node('small', reason, 'card-warning'));
+  }
+  if (r.status === 'offline')
+    line.append(node('small', 'Последний ответ · ' + relativeTime(r.last_seen), 'card-warning'));
+  if (r.status === 'online' && problem(r) && !stale(r))
+    line.append(node('small', issueReason(r), 'card-warning'));
   if (r.consent) line.append(node('small', consentText(r)));
-  if (stale(r) && r.sample_at) line.append(node('small', 'Метрики устарели', 'stale'));
   if (pinned.has(r.uuid) && r.notes) line.append(node('small', r.notes.slice(0, 160)));
-  card.querySelector('.card-heading').after(line);
+  renderCardFacts(card, r);
 }
 function renderDesk() {
   if (termDialog.open) terminalMetrics();

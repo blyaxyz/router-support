@@ -107,44 +107,54 @@
   <template id="router-card">
     <article class="router-card">
       <div class="card-heading">
-        <div><div class="title-line"><h2></h2><button class="rename" title="Изменить hostname">✎</button></div><p class="model"></p></div>
-        <button type="button" class="status connection-status"></button>
+        <div class="title-line"><h2></h2></div>
+        <button type="button" class="status connection-status history"></button>
+      </div>
+      <div class="identity"><span class="model"></span></div>
+      <div class="card-alerts"></div>
+      <dl class="quick-metrics"></dl>
+      <div class="address-line">
+        <button class="public-ip" type="button"></button>
+        <span class="provider"></span>
+        <button class="score" type="button" hidden></button>
       </div>
       <div class="cpu-details"></div>
       <div class="agent-panel">
-        <div><small>Router Support</small><strong class="agent-version"></strong></div>
+        <div><small title="Router Support">Агент</small> <strong class="agent-version"></strong></div>
         <div class="agent-offer"><span class="agent-state"></span><button class="agent-update" hidden></button></div>
       </div>
-      <dl class="quick-metrics"></dl>
-      <dl class="device-meta">
-        <div><dt>Внешний IP</dt><dd class="public-ip"></dd></div>
-        <div><dt>Провайдер</dt><dd class="ip-isp"></dd></div>
-        <div><dt>OpenWrt</dt><dd class="firmware"></dd></div>
-        <div><dt>Последний ответ</dt><dd class="seen"></dd></div>
-      </dl>
-      <div class="availability"><button class="history secondary">История связи</button><button class="router-journal secondary" hidden>Журнал</button><span></span></div>
       <p class="session-notice"></p>
       <div class="support-links"></div>
       <div class="primary-actions">
         <button class="support-button">Начать поддержку</button>
-        <button class="details secondary">Мониторинг</button>
+        <button class="details secondary">Графики</button>
       </div>
-      <details class="device-extra">
-        <summary>Сеть и заметки</summary>
-        <dl class="device-meta">
-          <div><dt>Регион</dt><dd class="ip-location"></dd></div>
-          <div><dt>Reverse SSH</dt><dd><span class="port"></span><br><span class="tunnel"></span></dd></div>
-          <div><dt>MAC</dt><dd class="mac"></dd></div>
-          <div><dt>UUID</dt><dd class="uuid"></dd></div>
-        </dl>
-        <label class="notes-label"><span>Заметки</span>
-          <textarea class="notes" maxlength="2000" rows="3" placeholder="Адрес установки, контакт, особенности…"></textarea>
-        </label>
-        <div class="device-actions">
-          <button class="save-notes secondary" type="button">Сохранить заметки</button>
-          <button class="delete-router danger" type="button">Удалить подключение</button>
-        </div>
-      </details>
+      <div class="card-footer">
+        <button class="router-journal secondary" hidden>Журнал</button>
+        <details class="device-extra">
+          <summary>Сведения и заметки</summary>
+          <dl class="device-meta">
+            <div><dt>Последний ответ</dt><dd class="seen"></dd></div>
+            <div><dt>Провайдер</dt><dd class="ip-isp"></dd></div>
+            <div><dt>OpenWrt</dt><dd class="firmware"></dd></div>
+            <div><dt>Процессор</dt><dd class="full-cpu"></dd></div>
+            <div><dt>Пакеты OpenWrt</dt><dd class="package-arch"></dd></div>
+            <div><dt>Память</dt><dd class="full-ram"></dd></div>
+            <div><dt>Регион</dt><dd class="ip-location"></dd></div>
+            <div><dt>Reverse SSH</dt><dd><span class="port"></span><br><span class="tunnel"></span></dd></div>
+            <div><dt>MAC</dt><dd class="mac"></dd></div>
+            <div><dt>UUID</dt><dd class="uuid"></dd></div>
+          </dl>
+          <label class="notes-label"><span>Заметки</span>
+            <textarea class="notes" maxlength="2000" rows="3" placeholder="Адрес установки, контакт, особенности…"></textarea>
+          </label>
+          <div class="device-actions">
+            <button class="rename secondary" type="button">Переименовать</button>
+            <button class="save-notes secondary" type="button">Сохранить заметки</button>
+            <button class="delete-router danger" type="button">Удалить подключение</button>
+          </div>
+        </details>
+      </div>
     </article>
   </template>
   <dialog id="updates-dialog" class="detail">

@@ -11,17 +11,80 @@ function hardwareName(r) {
       : soc || cpu || '';
 }
 const rArch = (r) => r.hardware?.arch || '';
-function cpuSummary(r) {
+function renderCardFacts(card, r) {
   const h = r.hardware || {};
-  const line = node(
-    'span',
-    [hardwareName(r), h.arch, h.logical && h.logical + ' лог. CPU'].filter(Boolean).join(' · ') ||
-      'Нет данных о процессоре'
-  );
-  line.title = [line.textContent, h.packages && 'Пакеты OpenWrt · ' + h.packages]
+  const cpu = card.querySelector('.cpu-details');
+  cpu.textContent = [h.soc || h.cpu, h.arch, h.logical && h.logical + ' лог. CPU']
     .filter(Boolean)
-    .join('\n');
-  return line;
+    .join(' · ');
+  cpu.title = hardwareName(r);
+  card.querySelector('.full-cpu').textContent = hardwareName(r) || 'Нет данных';
+  card.querySelector('.package-arch').textContent = h.packages || 'Нет данных';
+  card.querySelector('.full-ram').textContent = metric(r, 'ram');
+  const ip = card.querySelector('.public-ip');
+  ip.disabled = !r.public_ip;
+  ip.textContent = r.public_ip || 'IP неизвестен';
+  if (r.public_ip) {
+    ip.title = 'Скопировать внешний IP';
+    ip.setAttribute('aria-label', ip.title + ' ' + r.public_ip);
+    ip.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(r.public_ip);
+        ip.textContent = 'Скопировано';
+      } catch {
+        ip.textContent = 'Не удалось скопировать';
+      }
+      setTimeout(() => (ip.textContent = r.public_ip), 1600);
+    };
+  }
+  const provider = card.querySelector('.provider');
+  provider.title = provider.textContent = r.ip_isp || r.ip_city || '';
+  const score = card.querySelector('.score');
+  if (r.health?.value != null) {
+    score.hidden = false;
+    score.title = healthText(r);
+    score.setAttribute('aria-label', score.title);
+    score.textContent = r.health.value + '/100' + (r.health.missing.length ? '*' : '');
+    score.onclick = () => devicePage(r.uuid);
+  }
+  const readings = card.querySelector('.quick-metrics');
+  const outdated = stale(r);
+  const measured = r.sample_at ? readableTime(r.sample_at) : '';
+  readings.title = measured ? 'Измерено ' + measured : 'Нет измерений';
+  if (outdated) {
+    readings.classList.add('past');
+    readings.append(node('div', measured ? 'Архив · ' + measured : 'Нет измерений', 'sample-label'));
+    if (!measured) return;
+  }
+  for (const [key, label] of [
+    ['cpu', 'CPU'],
+    ['ram', 'RAM'],
+    ['wifi', 'Клиенты Wi-Fi'],
+    ['uptime', 'В работе'],
+  ]) {
+    const item = node('div');
+    const raw = r.metrics?.[key];
+    const percent =
+      raw == null
+        ? null
+        : key === 'cpu'
+          ? raw
+          : key === 'ram' && r.ram_mb
+            ? (raw * 100) / r.ram_mb
+            : null;
+    const value = percent == null ? metric(r, key) : Math.round(percent) + ' %';
+    item.title = metrics[key][0] + ' · ' + metric(r, key);
+    item.append(node('dt', key === 'wifi' ? 'Wi-Fi' : label), node('dd', value));
+    if (percent != null) {
+      const bar = node('progress');
+      bar.max = 100;
+      bar.value = percent;
+      bar.setAttribute('aria-label', label);
+      if (readingClass(r, key) === 'stale') item.classList.add('card-warning');
+      item.append(bar);
+    }
+    readings.append(item);
+  }
 }
 function hardwarePanel(container, r) {
   const h = r.hardware || {};

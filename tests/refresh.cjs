@@ -270,6 +270,26 @@ const { chromium } = require('playwright-core'),
 
       const card = page.locator('.router-card').filter({ hasText: r.name });
       assert((await card.locator('.cpu-details').innerText()).includes('MT7621'));
+      assert.deepEqual(
+        await card.locator('progress').evaluateAll((nodes) => nodes.map((el) => el.value)),
+        [10, (31 * 100) / 128]
+      );
+      await page.evaluate(() =>
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: async (v) => {
+              window.copiedIp = v;
+            },
+          },
+        })
+      );
+      await card.locator('.public-ip').click();
+      assert.equal(await page.evaluate(() => window.copiedIp), r.public_ip);
+      const offline = page.locator('.router-card').filter({ hasText: 'Home' });
+      assert.match(await offline.locator('.sample-label').textContent(), /Архив/);
+      await offline.locator('.support-button').click();
+      await page.locator('#history-dialog form button').click();
       await page.locator('#search').fill('mipsel_24kc');
       assert(await card.isVisible());
       await page.locator('#search').fill('aarch64');
@@ -296,6 +316,7 @@ const { chromium } = require('playwright-core'),
       r.tunnel_status = 'disconnected';
       r.tunnel_diag = { phase: 'running', reason: 'forward', port: 22001, attempts: 2, restarts: 1 };
       await page.evaluate(async () => await loadRouters());
+      assert.match(await card.locator('.card-alerts').innerText(), /отказе проброса/);
       await card.locator('.connection-status').click();
       const diagnosis = page.locator('#connection-info');
       assert.match(await diagnosis.textContent(), /отказе проброса/);
@@ -342,6 +363,8 @@ const { chromium } = require('playwright-core'),
       assert.equal(await journal.locator('#journal-device').inputValue(), r.uuid);
       await journal.locator('#logs-close').click();
       await card.locator('.device-extra summary').click();
+      assert.match(await card.locator('.full-cpu').innerText(), /1004Kc/);
+      assert.match(await card.locator('.package-arch').innerText(), /mipsel_24kc/);
       await card.locator('.agent-update').click();
       await card.getByText('В очереди · 2026.12.26.4').waitFor();
       assert.deepEqual(submissions, [{ routers: [r.uuid], tag: r.agent_tag }]);

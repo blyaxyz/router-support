@@ -557,7 +557,7 @@ body[data-role="observer"] .primary-actions { grid-template-columns:1fr; }
 }
 .router-card .connection-status::after { display:none; }
 .router-card .connection-status::before { content:'ⓘ'; margin-right:5px; }
-.router-card .connection-status.degraded { max-width:130px; }
+.router-card .connection-status.degraded { max-width:165px; }
 #connection-info { padding:16px 20px; background:#53d9b40a; border-bottom:1px solid var(--line); }
 #connection-info.degraded { background:#ebb5460c; }
 #connection-info.degraded strong { color:var(--warning); }
@@ -924,10 +924,74 @@ body[data-role="observer"] .primary-actions { grid-template-columns:1fr; }
 .desk-bar { padding-top:18px; }
 .issue-reason strong { white-space:normal; overflow-wrap:anywhere; }
 .issue-reason { padding:5px 0; }
-#overview .client-line { margin:8px 0; }
+
 @media(max-width:600px){
  .desk-bar #refresh { justify-self:end; width:38px; }
  #overview .trend { flex-shrink:0; }
  #overview .issue-reason small { white-space:normal; }
  .issue-row { grid-template-columns:5px minmax(0,1.15fr) minmax(0,1fr) auto; }
+}
+
+/* Карточки обзора */
+body.light #routers { --danger:#a42e40; --warning:#925100; --cyan:#11607c; }
+#routers :is(.title-line .secondary,.identity button,.score,.router-journal,.device-name,.public-ip:disabled)::after { display:none; }
+#routers .identity .client-name { color:var(--cyan); }
+#routers .address-line .public-ip { color:var(--accent); }
+#routers .address-line .public-ip:disabled { color:var(--muted); opacity:1; }
+#routers .router-card .support-links > * { min-height:32px; flex-basis:50px; padding:7px 5px; }
+#routers .address-line .score { font-weight:650; }
+#routers .quick-metrics .card-warning dd { color:var(--warning); }
+#routers.grid { gap:12px; padding-bottom:6px; align-items:start; }
+#routers .router-card { padding:15px 16px 6px; border-radius:17px; container-type:inline-size; }
+#routers .router-card:has(.connection-status.degraded) { border-top-color:#e4b451; }
+#routers .router-card:has(.connection-status.offline) { border-top-color:#dd737d; }
+#routers .card-heading { align-items:center; gap:6px; }
+#routers .card-heading h2 { font-size:1.04rem; }
+#routers .connection-status { font-weight:650; min-height:27px; padding:4px 9px; font-size:.73rem; }
+#routers .connection-status::before { content:''; display:inline-block; width:6px; height:6px; border-radius:50%; background:currentColor; vertical-align:2px; margin-right:6px; }
+#routers :is(.title-line .secondary,.identity button,.address-line button,.router-journal) {
+ padding:0; border:none; background:none; color:var(--muted); box-shadow:none; min-height:24px;
+ font-size:.78rem; border-radius:4px; transform:none; overflow-wrap:anywhere;
+}
+#routers .title-line .secondary { width:24px; flex:none; margin-left:-3px; font-size:1.2rem; }
+#routers .title-line .secondary[aria-pressed=true] { color:var(--warning); }
+#routers :is(.title-line .secondary,.identity button,.address-line button,.router-journal):hover { color:var(--accent); }
+#routers .identity,#routers .address-line { display:flex; gap:8px; align-items:center; color:var(--muted); font-size:.78rem; overflow-wrap:anywhere; }
+#routers .identity { flex-wrap:wrap; gap:0 6px; margin:3px 0 10px; }
+#routers .identity button { color:var(--cyan); text-align:left; font-weight:600; }
+#routers .identity button+.model::before { content:'·'; margin-right:6px; }
+#routers .model { margin:0; }
+#routers .card-alerts small { display:block; font-size:.78rem; line-height:1.4; margin:5px 0 9px; overflow-wrap:anywhere; }
+#routers .card-warning { color:var(--warning); }
+#routers .quick-metrics { grid-template-columns:1fr 1fr .8fr 1.25fr; gap:9px; padding:10px 11px; background:#8292a30e; border:1px solid var(--line); border-radius:11px; margin:0 0 7px; font-variant-numeric:tabular-nums; }
+#routers .quick-metrics dt { font-size:.72rem; }
+#routers .quick-metrics dd { font-size:.86rem; margin:3px 0 0; overflow-wrap:anywhere; }
+#routers .quick-metrics progress { display:block; height:4px; margin:6px 0 0; appearance:none; border:none; border-radius:3px; background:var(--line); overflow:hidden; color:var(--accent); }
+#routers .quick-metrics .card-warning progress { color:var(--warning); }
+#routers .quick-metrics progress::-webkit-progress-bar { background:transparent; }
+#routers .quick-metrics progress::-webkit-progress-value { background:currentColor; border-radius:3px; }
+#routers .quick-metrics progress::-moz-progress-bar { background:currentColor; }
+#routers .quick-metrics.past,#routers .past progress { color:var(--muted); }
+.sample-label { grid-column:1/-1; font-size:.74rem; }
+#routers .address-line .public-ip { font-variant-numeric:tabular-nums; text-align:left; max-width:68%; flex:none; }
+#routers .public-ip:not(:disabled)::after { content:'⧉'; background:none; position:static; color:var(--muted); margin-left:5px; }
+#routers .provider { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+#routers .address-line .score { margin-left:auto; color:var(--cyan); flex:none; }
+#routers .cpu-details:not(:empty) { margin-top:3px; }
+#routers .agent-panel { padding:9px 0; border:none; border-top:1px solid var(--line); border-radius:0; background:none; margin:10px 0 0; gap:4px; }
+#routers .agent-panel :is(small,strong) { display:inline; font-size:.77rem; }
+#routers .agent-state { font-size:.74rem; }
+#routers .agent-offer { display:flex; flex-wrap:wrap; align-items:center; gap:5px; justify-content:flex-end; }
+#routers .agent-update { min-height:27px; padding:4px 8px; font-size:.72rem; }
+#routers .primary-actions { display:flex; flex-wrap:wrap; gap:6px; }
+#routers .primary-actions button { padding:8px; min-height:35px; font-size:.78rem; width:auto; flex:1 0 auto; max-width:100%; border-radius:10px; }
+#routers .primary-actions .end-session { background:#e26d7320; color:var(--danger); box-shadow:none; border:1px solid #e26d7340; }
+#routers .device-extra { margin:5px 0 0; border:0; }
+#routers .device-extra summary { padding:9px 72px 9px 0; font-size:.77rem; }
+#routers .router-journal { position:absolute; top:0; right:0; z-index:2; min-height:33px; }
+#routers .delete-router { grid-column:1/-1; }
+@container (max-width:310px) {
+ #routers .card-heading { flex-wrap:wrap; }
+ #routers .quick-metrics { grid-template-columns:1fr 1fr; }
+ #routers .primary-actions .support-button { flex-basis:100%; }
 }
