@@ -164,10 +164,16 @@ function renderConnection(router) {
   box.append(node('strong',labels[router.status] + (router.status_since ? ' · ' + duration(router.status_since) : '')));
   const seen = new Date(router.last_seen).toLocaleString('ru');
   box.append(node('p','Последний ответ по HTTPS · ' + seen));
+  if (router.ssh_last_success)
+    box.append(node('p','Последний успешный ответ SSH · ' + readableTime(router.ssh_last_success)));
+  if (router.ssh_last_retry)
+    box.append(node('p','Последний запрос восстановления · ' + readableTime(router.ssh_last_retry)));
   if (router.status === 'offline') {
     box.append(node('p','Нет свежего ответа агента. Текущее состояние SSH на роутере неизвестно.'));
     return;
   }
+  if (router.metrics?.ssh_process_s != null)
+    box.append(node('p','Процесс SSH на момент замера · ' + metric(router,'ssh_process_s')));
   if (problem && router.tunnel_status==='connected') {
     box.append(node('p','Порт '+router.ssh_port+' открыт, но SSH не ответил при последней проверке. Проверьте службу Dropbear на роутере.'));
     return;

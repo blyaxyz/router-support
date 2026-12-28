@@ -27,7 +27,7 @@ function storePref(k, v) {
   } catch {}
 }
 function rememberFilters() {
-  if (profile.name)
+  if (profile.name && !returnToFleet)
     storePref(
       'filters',
       ['filter', 'sort', 'group'].map((id) => byId(id).value)
@@ -73,7 +73,13 @@ function initDesk() {
   favorites = new Set(pref('favorites', []));
   recent = pref('recent', []);
   pinned = new Set(pref('pins', []));
-  monitorPrefs = { size: 25, sort: 'name', mode: 'cards', ...pref('monitor', {}) };
+  const narrow = matchMedia('(max-width:760px)').matches;
+  monitorPrefs = {
+    size: narrow ? 5 : 25,
+    sort: 'name',
+    mode: narrow ? 'compact' : 'cards',
+    ...pref('monitor', {}),
+  };
   initOverview();
   ['filter', 'sort', 'group'].forEach(
     (id, i) => (byId(id).value = pref('filters', [])[i] ?? byId(id).value)
@@ -266,6 +272,17 @@ function renderDesk() {
         })
       );
     duty.append(action('Завершить', () => finishOrStart(r, duty.querySelector('button'))));
+    if (duty.dataset.session !== String(session.id)) duty.classList.remove('expanded');
+    duty.dataset.session = String(session.id);
+    const more = action(
+      'Действия',
+      () => {
+        more.setAttribute('aria-expanded', String(duty.classList.toggle('expanded')));
+      },
+      'secondary duty-more'
+    );
+    more.setAttribute('aria-expanded', String(duty.classList.contains('expanded')));
+    duty.children[1].after(more);
     refreshTimers();
     break;
   }
@@ -377,11 +394,13 @@ function deviceDesk(rail, r) {
     })
     .catch((e) => (stats.textContent = e.message));
 }
+let restoreMonitor;
 function setupMonitor() {
   const controls = byId('monitor-tools');
   const m = monitorPrefs;
   const mode = choice(
     [
+      ['compact', 'Компактно'],
       ['cards', 'Подробно'],
       ['table', 'Сводная таблица'],
     ],
@@ -389,6 +408,8 @@ function setupMonitor() {
   );
   const size = choice(
     [
+      [5, '5 на странице'],
+      [10, '10 на странице'],
       [25, '25 на странице'],
       [50, '50 на странице'],
       [100, '100 на странице'],
@@ -411,6 +432,14 @@ function setupMonitor() {
   size.setAttribute('aria-label', 'Роутеров на странице мониторинга');
   controls.append(mode, sort, size);
   const issues = check(controls, 'Только проблемные', m.issues);
+  restoreMonitor = (prefs, save = true) => {
+    mode.value = prefs.mode;
+    sort.value = prefs.sort;
+    size.value = String(prefs.size);
+    issues.checked = !!prefs.issues;
+    monitorPrefs = prefs;
+    if (save) storePref('monitor', prefs);
+  };
   function update() {
     monitorPrefs = {
       mode: mode.value,
@@ -438,6 +467,54 @@ function compareReadings(a, b) {
         : (r.metrics?.[sort] ?? -1);
   return (sort === 'name' ? 0 : val(b) - val(a)) || collator.compare(a.name, b.name);
 }
+function monitorRows(list, rows) {
+  const opened = new Set([...list.querySelectorAll('details[open]')].map((e) => e.dataset.id));
+  const focus = document.activeElement?.closest('.monitor-fold')?.dataset.id;
+  const fragment = document.createDocumentFragment();
+  let group = '';
+  for (const r of rows) {
+    if (group !== groupName(r)) {
+      group = groupName(r);
+      fragment.append(node('h3', group));
+    }
+    const fold = node('details', '', 'monitor-fold glass-panel');
+    fold.dataset.id = r.uuid;
+    fold.open = opened.has(r.uuid);
+    const summary = node('summary');
+    summary.append(node('strong', r.name), node('span', labels[r.status], 'status ' + r.status));
+    const keyValues = ['cpu', 'ram', 'ping'].map((k) => metrics[k][0] + ' ' + metric(r, k));
+    summary.append(
+      node(
+        'small',
+        stale(r)
+          ? r.sample_at
+            ? 'Архив · ' + readableTime(r.sample_at)
+            : 'Нет измерений'
+          : keyValues.join(' · ')
+      )
+    );
+    const values = node('dl');
+    for (const key of ['temp', 'flash', 'rx', 'tx', 'wifi', 'loss', 'uptime', 'jitter']) {
+      const row = node('div');
+      row.append(node('dt', metrics[key][0]), node('dd', metric(r, key), readingClass(r, key)));
+      values.append(row);
+    }
+    fold.append(
+      summary,
+      values,
+      node('small', probeInfo(r)),
+      action('Открыть устройство', () => devicePage(r.uuid))
+    );
+    fragment.append(fold);
+  }
+  list.replaceChildren(fragment);
+  if (focus)
+    [...list.querySelectorAll('details')]
+      .find((el) => el.dataset.id === focus)
+      ?.querySelector('summary')
+      .focus({ preventScroll: true });
+}
+
 function compactMonitor(list, rows) {
   const next = document.createDocumentFragment();
   const keys = ['cpu', 'ram', 'temp', 'ping', 'loss', 'wifi'];

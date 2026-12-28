@@ -55,6 +55,7 @@
     <div id="on-duty" hidden></div>
     <div id="workspace" hidden></div>
     <div id="overview">
+    <button id="return-fleet" class="secondary" hidden>← Вернуться к выборке</button>
     <div class="fleet-switch">
       <nav id="fleet-modes" aria-label="Вид обзора">
         <button class="secondary" data-mode="cards">Карточки</button>
@@ -91,7 +92,7 @@
     </div>
     <section class="toolbar glass-panel">
       <label class="search-field" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Роутер, клиент, IP, процессор, архитектура…"></label>
-      <button id="inventory-toggle" class="secondary" aria-expanded="false" aria-controls="filter inventory-order group">Фильтры</button>
+      <button id="inventory-toggle" class="secondary" aria-expanded="false" aria-controls="filter inventory-order group shortcuts monitor-tools">Фильтры</button>
       <select id="filter" aria-label="Статус">
         <option value="">Все статусы</option><option value="online">Онлайн</option>
         <option value="degraded">Без SSH</option><option value="offline">Офлайн</option>

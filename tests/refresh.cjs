@@ -24,6 +24,11 @@ const { chromium } = require('playwright-core'),
         nfqws2: 1,
       };
       let active = true;
+      let backupCount = 10,
+        accountCount = 14,
+        listFailure = false,
+        finishComparison;
+
       let serverCalls = 0,
         failServer = false;
 
@@ -97,9 +102,16 @@ const { chromium } = require('playwright-core'),
             })),
           });
         }
+        if (listFailure && (p === '/api/accounts' || p.endsWith('/backups')))
+          return route.fulfill({ status: 503, json: { detail: 'Тестовый сбой списка' } });
+        if (p.endsWith('/compare')) {
+          if (u.searchParams.get('first') === '2')
+            await new Promise((resolve) => (finishComparison = resolve));
+          return route.fulfill({ json: { diff: 'pair ' + u.search } });
+        }
         if (p.endsWith('/backups'))
           return route.fulfill({
-            json: Array.from({ length: 10 }, (_, i) => ({
+            json: Array.from({ length: backupCount }, (_, i) => ({
               id: i + 1,
               actor: 'admin',
               stamp: now,
@@ -281,7 +293,7 @@ const { chromium } = require('playwright-core'),
         if (p === '/api/accounts')
           json = [
             actor,
-            ...Array.from({ length: 14 }, (_, i) => ({
+            ...Array.from({ length: accountCount }, (_, i) => ({
               name: 'engineer-' + i,
               role: 'engineer',
               scope: r.uuid,
@@ -703,6 +715,14 @@ const { chromium } = require('playwright-core'),
       await mode('monitor');
       assert.equal(await page.locator('#search').inputValue(), 'office');
       const display = page.locator('.monitor-tools select').first();
+      if (width <= 760) {
+        assert.equal(await display.inputValue(), 'compact');
+        const fold = page.locator('.monitor-fold').first();
+        await fold.locator('summary').click();
+        await page.evaluate(() => loadRouters());
+        assert(await fold.evaluate((el) => el.open));
+        assert.equal(await page.getByLabel('Роутеров на странице мониторинга').inputValue(), '5');
+      }
       await display.selectOption('table');
       assert.equal(await page.locator('.monitor-list tbody tr').count(), 1);
       await display.selectOption('cards');
@@ -795,10 +815,30 @@ const { chromium } = require('playwright-core'),
       const system = (name) =>
         page.locator('.system-nav').getByRole('button', { name, exact: true }).click();
       await navigate('Сервер');
+      await navigate('Обзор');
+      await page.locator('#search').fill('office');
+      await navigate('Сервер');
+      await page.locator('[data-metric=online]').click();
+      await page.getByText('Роутеры без SSH', { exact: true }).click();
+      assert.equal(await page.locator('#filter').inputValue(), 'degraded');
+      await page.locator('#return-fleet').click();
+      assert.equal(await page.locator('#search').inputValue(), 'office');
+      await page.locator('#search').fill('');
+      await navigate('Сервер');
       await system('Доступ');
       const accounts = page.locator('#system-accounts');
       await accounts.getByText('Это вы').waitFor();
       assert.equal(await accounts.locator('.account-row').count(), 10);
+      accountCount = 1;
+      await page.locator('#refresh').click();
+      await page.waitForFunction(() => document.querySelectorAll('.account-row').length === 2);
+      listFailure = true;
+      await page.evaluate(() => refreshPage());
+      await accounts.locator('.list-sync.stale').waitFor();
+      assert.equal(await accounts.locator('.account-row').count(), 2);
+      listFailure = false;
+      accountCount = 14;
+      await page.evaluate(() => refreshPage());
       await accounts.getByLabel('Следующая страница').click();
       assert.equal(await accounts.locator('.account-row').count(), 5);
       await accounts.getByLabel('Срок доступа').selectOption('active');
@@ -820,6 +860,31 @@ const { chromium } = require('playwright-core'),
       await page.getByLabel('Роутер для резервных копий').waitFor();
       await page.getByText('Сравнить', { exact: true }).waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const compare = page.locator('.backup-list .system-tools button');
+      const first = page.getByLabel('Исходная копия');
+      await Promise.all([page.waitForRequest(/compare\?/), compare.click()]);
+      await first.selectOption('8');
+      assert(finishComparison);
+      finishComparison();
+      await page.waitForFunction(
+        () => !document.querySelector('.backup-list .system-tools button').disabled
+      );
+      assert.equal(await page.locator('.backup-list pre').textContent(), '');
+      await compare.click();
+      await page.locator('.backup-list pre').filter({ hasText: /pair/ }).waitFor();
+      assert.match(await page.locator('.backup-list pre').textContent(), /№ 8/);
+      await first.selectOption('3');
+      assert.equal(await page.locator('.backup-list pre').textContent(), '');
+      backupCount = 4;
+      await page.locator('#refresh').click();
+      await page.waitForFunction(() => document.querySelectorAll('.backup-list tbody tr').length === 4);
+      assert.equal(await first.inputValue(), '3');
+      listFailure = true;
+      await page.evaluate(() => refreshPage());
+      await page.locator('.list-sync.stale').waitFor();
+      assert.equal(await page.locator('.backup-list tbody tr').count(), 4);
+      listFailure = false;
+      backupCount = 10;
       await system('Переезд');
       await page.getByText('Подключён', { exact: true }).first().waitFor();
       await page.getByLabel('Состояние переезда').selectOption('waiting');
@@ -1021,6 +1086,15 @@ const { chromium } = require('playwright-core'),
       await page.getByText('Сменить канал', { exact: true }).waitFor();
       await section('Графики');
       await device.locator('canvas').waitFor();
+      for (const [tab, key] of [
+        ['WAN', 'rx'],
+        ['Wi-Fi', 'wifi'],
+        ['SSH', 'ssh_process_s'],
+      ]) {
+        await device.locator('.telemetry-groups').getByText(tab, { exact: true }).click();
+        assert.equal(await device.getByLabel('Показатель', { exact: true }).inputValue(), key);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
       await section('Интернет');
       await device.getByText('Нет данных о подключении').waitFor();
       await more('Резервные копии');
@@ -1055,6 +1129,8 @@ const { chromium } = require('playwright-core'),
       await serverView.locator('[data-check=services]').getByText('2 / 2').waitFor();
       const graph = serverView.getByRole('slider');
       await graph.press('ArrowLeft');
+      await page.evaluate(() => refreshPage());
+      assert(await graph.evaluate((el) => document.activeElement === el));
       assert.match(await graph.getAttribute('aria-valuetext'), /20%/);
       await serverView.getByText('6 ч', { exact: true }).click();
       await serverView.getByText('Пик · 95%').waitFor();

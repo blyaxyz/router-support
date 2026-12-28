@@ -381,7 +381,48 @@ const metrics = {
   wifi: ['Клиенты Wi-Fi', ''],
   v2raya: ['V2RayA', ''],
   nfqws2: ['NFQWS2', ''],
+  load1: ['Load Average · 1 мин', ''],
+  connections: ['Соединения', ''],
+  conntrack_pct: ['Заполнение Conntrack', '%'],
+  wan_changes: ['Смены маршрута WAN', ''],
+  wan_errors: ['Ошибки WAN · RX + TX', ''],
+  wan_drops: ['Отброшено WAN · RX + TX', ''],
+  link_mbps: ['Скорость линка', 'Мбит/с'],
+  weak_wifi: ['Сигнал ниже −75 дБм', ''],
+  wifi_retries: ['Повторы Wi-Fi · TX', ''],
+  busy_2g: ['Эфир 2,4 ГГц', '%'],
+  busy_5g: ['Эфир 5 ГГц', '%'],
+  noise_2g: ['Шум 2,4 ГГц', 'дБм'],
+  noise_5g: ['Шум 5 ГГц', 'дБм'],
+  dns_ok: ['Проверка DNS', ''],
+  ssh_process_s: ['Процесс SSH', 'с'],
+  ssh_attempts: ['Попытки SSH', ''],
+  ssh_restarts: ['Перезапуски SSH', ''],
 };
+const telemetryGroups = {
+  Система: [
+    'cpu',
+    'ram',
+    'flash',
+    'temp',
+    'uptime',
+    'load1',
+    'connections',
+    'conntrack_pct',
+    'v2raya',
+    'nfqws2',
+  ],
+  WAN: ['rx', 'tx', 'link_mbps', 'wan_changes', 'wan_errors', 'wan_drops'],
+  Интернет: ['ping', 'loss', 'second', 'jitter', 'dns_ms', 'dns_ok'],
+  'Wi-Fi': ['wifi', 'weak_wifi', 'wifi_retries', 'busy_2g', 'busy_5g', 'noise_2g', 'noise_5g'],
+  SSH: ['ssh_process_s', 'ssh_attempts', 'ssh_restarts'],
+};
+function probeInfo(r) {
+  const m = r.metrics || {};
+  if (m.probe == null || m.uptime == null || !r.sample_at) return 'Время сетевой пробы неизвестно';
+  const stamp = Math.floor(r.sample_at - Math.max(0, m.uptime - m.probe));
+  return 'Сетевая проба · ' + readableTime(stamp) + (sec() - stamp > 600 ? ' · устарела' : '');
+}
 function metric(router, key) {
   const value = router.metrics?.[key];
   if (value == null) return '—';
@@ -398,12 +439,14 @@ function metric(router, key) {
     return Math.floor(value / 86400) + ' д ' + Math.floor((value % 86400) / 3600) + ' ч';
   if (key === 'uptime') return duration(new Date(Date.now() - value * 1000).toISOString());
   if (['v2raya', 'nfqws2'].includes(key)) return value ? 'Работает' : 'Остановлен';
+  if (key === 'dns_ok' || key === 'second') return value ? 'Успешно' : 'Нет ответа';
   if (key === 'ram' && router.ram_mb) return value + ' / ' + router.ram_mb + ' МиБ';
   return value.toLocaleString('ru') + ' ' + metrics[key][1];
 }
 function renderMonitor(rows) {
   const list = byId('monitor');
   if (list.hidden || !rows.length) return list.replaceChildren();
+  if (monitorPrefs.mode === 'compact') return monitorRows(list, rows);
   if (monitorPrefs.mode === 'table') return compactMonitor(list, rows);
   const cards = document.createDocumentFragment();
   let group = '';
@@ -423,6 +466,7 @@ function renderMonitor(rows) {
       node('small', r.sample_at ? 'Измерено ' + readableTime(r.sample_at) : 'Нет измерений')
     );
     section.append(heading);
+    if (r.metrics?.probe != null) heading.append(node('small', probeInfo(r)));
     if (stale(r)) heading.append(node('small', 'Устарело', 'stale'));
     if (!r.sample_at) continue;
     const groups = node('div', '', 'monitor-groups');
@@ -453,7 +497,8 @@ function drawGraph(panel, data, key, hours) {
     return;
   }
   const max = Math.max(...values.map((r) => r[key]));
-  const scale = Math.max(1, max);
+  const bottom = Math.min(0, ...values.map((r) => r[key]));
+  const scale = Math.max(1, Math.max(0, max) - bottom);
   const start = Date.now() / 1000 - hours * 3600;
   const canvas = node('canvas');
   canvas.width = 1000;
@@ -468,7 +513,7 @@ function drawGraph(panel, data, key, hours) {
   let prev;
   for (const row of values) {
     const x = 4 + ((row.stamp - start) / (3600 * hours)) * 992,
-      y = 198 - (row[key] / scale) * 188;
+      y = 198 - ((row[key] - bottom) / scale) * 188;
     if (!prev || row.stamp - prev > Math.max(420, hours * 30)) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
     ctx.fillRect(x - 2, y - 2, 4, 4);
@@ -569,10 +614,14 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
   const stamp = node('small', '', 'sample-stamp');
   const panel = block(main);
   const fields = node('div', '', 'graph-controls');
-  const fieldKey = choice(
-    Object.entries(metrics).map(([k, [v]]) => [k, v]),
-    initialMetric
-  );
+  const fieldKey = node('select');
+  for (const [name, keys] of Object.entries(telemetryGroups)) {
+    const group = node('optgroup');
+    group.label = name;
+    for (const key of keys) group.append(new Option(metrics[key][0], key));
+    fieldKey.append(group);
+  }
+  fieldKey.value = initialMetric;
   const period = choice([
     [1, 'Час'],
     [24, 'Сутки'],
@@ -583,7 +632,8 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
   period.setAttribute('aria-label', 'Период графика');
   fields.append(node('h3', 'Динамика'), fieldKey, period);
   const chart = node('div', '', 'chart');
-  panel.append(fields, chart);
+  const explanation = node('small', '', 'metric-explanation');
+  panel.append(fields, chart, explanation);
   if (summary) main.prepend(stamp, stats);
   else main.append(stamp, stats);
   const rail = node('div', '', 'device-rail');
@@ -593,6 +643,17 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
   if (summary) {
     columns.append(rail);
     deviceDesk(rail, r);
+  }
+  const groups = node('div', '', 'telemetry-groups');
+  if (!summary) {
+    stats.before(groups);
+    for (const [name, fields] of Object.entries(telemetryGroups)) {
+      const b = action(name, () => {
+        fieldKey.value = fields[0];
+        return plot();
+      });
+      groups.append(b);
+    }
   }
   const keys = summary ? ['cpu', 'ram', 'uptime', 'wifi', 'ping', 'loss'] : Object.keys(metrics);
   const tiles = keys.map((key) => {
@@ -611,7 +672,22 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
   let sampleRequest = 0;
   async function plot() {
     const id = ++sampleRequest;
-    tiles.forEach((b, i) => b.setAttribute('aria-pressed', String(keys[i] === fieldKey.value)));
+    const key = fieldKey.value;
+    const group = Object.keys(telemetryGroups).find((name) => telemetryGroups[name].includes(key));
+    for (const button of groups.children)
+      button.setAttribute('aria-pressed', String(button.textContent === group));
+    tiles.forEach((b, i) => {
+      b.hidden = !summary && !telemetryGroups[group].includes(keys[i]);
+      b.setAttribute('aria-pressed', String(keys[i] === key));
+    });
+    explanation.textContent = {
+      Интернет: probeInfo(r) + ' · Повторные отчёты одной пробы исключены при наличии её номера.',
+      WAN: 'Ошибки и потери пакетов считаются с запуска интерфейса. Смена WAN или шлюза отслеживается с запуска агента.',
+      'Wi-Fi':
+        'Эфир измеряется между опросами. Повторы суммируются по текущим станциям. Прочерк означает отсутствие данных.',
+      SSH: 'Возраст процесса не подтверждает доступность порта. Счётчики попыток и принудительных перезапусков ведутся с запуска службы.',
+      Система: 'Дополнительные показатели зависят от прошивки, версии агента и режима мониторинга.',
+    }[group];
     try {
       const data = await api(
         `/api/routers/${uuid}/metrics?hours=${period.value}&metric=${fieldKey.value}`
@@ -633,6 +709,7 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
     stamp.textContent = r.sample_at
       ? (stale(r) ? 'Архив · ' : 'Измерено · ') + readableTime(r.sample_at)
       : 'Ожидаем данные от агента';
+    if (r.metrics?.probe != null) stamp.textContent += ' · ' + probeInfo(r);
     stamp.classList.toggle('stale', stale(r));
     tiles.forEach((b, i) => {
       b.lastChild.textContent = metric(r, keys[i]);
@@ -680,6 +757,27 @@ function systemPage(title, current) {
   return root;
 }
 
+function listStatus(panel) {
+  const status = node('small', '', 'list-sync');
+  status.setAttribute('role', 'status');
+  panel.append(status);
+  let last = '';
+  return async (url, current) => {
+    try {
+      const result = await api(url);
+      if (!current()) return;
+      last = new Date().toLocaleTimeString('ru');
+      status.classList.remove('stale');
+      status.textContent = 'Список обновлён в ' + last;
+      return result;
+    } catch (error) {
+      if (!current()) return;
+      status.classList.add('stale');
+      status.textContent = (last ? 'Список устарел · ' + last : 'Нет данных') + ' · ' + error.message;
+    }
+  };
+}
+
 async function backupPage(uuid, fromDevice = Boolean(uuid)) {
   uuid ??= state.routers[0]?.uuid;
   const root = fromDevice ? page('Резервные копии', 'Обзор') : systemPage('Резервные копии', 'backups');
@@ -688,6 +786,7 @@ async function backupPage(uuid, fromDevice = Boolean(uuid)) {
   if (item && fromDevice) deviceNavigation(root, item, 'backups');
   if (!uuid) {
     panel.append('Добавьте устройство');
+    refreshPage = () => (state.routers.length ? backupPage() : undefined);
     return;
   }
   const select = choice(
@@ -713,6 +812,7 @@ async function backupPage(uuid, fromDevice = Boolean(uuid)) {
     },
     ''
   );
+  const readList = listStatus(panel);
   const listing = node('div', '', 'backup-list');
   tools.append(create);
   panel.append(listing);
@@ -728,7 +828,16 @@ async function backupPage(uuid, fromDevice = Boolean(uuid)) {
   let lastCopies;
   refreshPage = () => {
     if (!state.routers.some((router) => router.uuid === uuid)) return backupPage();
-    if (active === isActive()) return;
+
+    if (
+      select.options.length !== state.routers.length ||
+      state.routers.some(
+        (router, i) => select.options[i].value !== router.uuid || select.options[i].text !== router.name
+      )
+    ) {
+      select.replaceChildren(...state.routers.map((router) => new Option(router.name, router.uuid)));
+      select.value = uuid;
+    }
     active = isActive();
     showState();
     for (const button of listing.querySelectorAll('.danger')) button.disabled = !active;
@@ -737,8 +846,11 @@ async function backupPage(uuid, fromDevice = Boolean(uuid)) {
   await loadCopies();
   async function loadCopies() {
     const id = ++request;
-    const copies = await api(`/api/routers/${uuid}/backups`);
-    if (!root.isConnected || request !== id) return;
+    const copies = await readList(
+      `/api/routers/${uuid}/backups`,
+      () => root.isConnected && request === id
+    );
+    if (!copies) return;
     const snapshot = JSON.stringify(copies);
     if (lastCopies === snapshot) return;
     lastCopies = snapshot;
@@ -777,6 +889,16 @@ async function backupPage(uuid, fromDevice = Boolean(uuid)) {
     const a = choice(opts, copies[1].id),
       b = choice(opts),
       diff = node('pre');
+    const previous = listing.querySelectorAll('select');
+    for (const [i, field] of [a, b].entries()) {
+      if (previous[i] && opts.some(([id]) => String(id) === previous[i].value))
+        field.value = previous[i].value;
+    }
+    let comparison = 0;
+    a.onchange = b.onchange = () => {
+      comparison++;
+      diff.textContent = '';
+    };
     a.setAttribute('aria-label', 'Исходная копия');
     b.setAttribute('aria-label', 'Копия для сравнения');
     const compare = node('div', '', 'system-tools');
@@ -785,8 +907,21 @@ async function backupPage(uuid, fromDevice = Boolean(uuid)) {
       a,
       b,
       action('Сравнить', async () => {
-        const result = await api(`/api/routers/${uuid}/compare?first=${a.value}&second=${b.value}`);
-        diff.textContent = result.diff || 'В видимых полях различий нет';
+        if (a.value === b.value) return void (diff.textContent = 'Выберите две разные копии');
+        const pair = ++comparison;
+        const title = [
+          select.selectedOptions[0].text,
+          a.selectedOptions[0].text,
+          b.selectedOptions[0].text,
+        ].join(' · ');
+        diff.textContent = 'Сравнение…';
+        try {
+          const result = await api(`/api/routers/${uuid}/compare?first=${a.value}&second=${b.value}`);
+          if (pair === comparison)
+            diff.textContent = title + '\n' + (result.diff || 'В видимых полях различий нет');
+        } catch (error) {
+          if (pair === comparison) diff.textContent = error.message;
+        }
       })
     );
     replaceListing(listing, next);
@@ -1401,14 +1536,26 @@ async function accessPage() {
   const panel = node('details', '', 'account-form');
   panel.append(node('summary', 'Новая запись с 2FA'));
   tools.append(search, filter, validityFilter, action('Обновить', load));
+  const readList = listStatus(accounts);
   accounts.append(tools, summary, panel, listing, pages);
   let rows = [],
     current = 1,
     revision = 0;
   async function load() {
     const id = ++revision;
-    const records = await api('/api/accounts');
-    if (!root.isConnected || id !== revision) return;
+    const records = await readList('/api/accounts', () => root.isConnected && id === revision);
+    if (!records) return;
+    const previousScope = scope.value;
+    names.clear();
+    state.routers.forEach((r) => names.set(r.uuid, r.name));
+    if (previousScope && !names.has(previousScope)) {
+      names.set(previousScope, 'Устройство недоступно');
+    }
+    scope.replaceChildren(
+      new Option('Все устройства', ''),
+      ...[...names].map(([uuid, name]) => new Option(name, uuid))
+    );
+    scope.value = previousScope;
     rows = records;
     renderAccounts();
   }
@@ -1522,6 +1669,7 @@ async function accessPage() {
     ),
     result
   );
+  refreshPage = load;
   await load();
 }
 function sessionRow(s, expanded) {

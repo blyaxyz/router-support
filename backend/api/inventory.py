@@ -21,11 +21,12 @@ def inventory(request, uuid=None):
     query = (
         """SELECT (SELECT COUNT(*) FROM availability WHERE router_id=r.id AND status!='online' AND observed_at>=?) drops,
                (SELECT max(stamp) FROM snapshots WHERE router_id=r.id) last_backup,
-               EXISTS(SELECT 1 FROM ssh_checks WHERE router_id=r.id AND ok=0 AND stamp>unixepoch()-90) ssh_failed,e.client_id, COALESCE(e.lite,0) AS lite, COALESCE(e.consent,0) AS consent,
+               c.last_success AS ssh_last_success, c.last_retry AS ssh_last_retry,
+               (c.ok=0 AND c.stamp>unixepoch()-90) ssh_failed,e.client_id, COALESCE(e.lite,0) AS lite, COALESCE(e.consent,0) AS consent,
                       COALESCE(e.approved,0) AS approved, r.hardware AS device_hw,r.tunnel_diag AS report, m.data AS sample, m.stamp AS sample_at, r.uuid, r.name, agent_version, model, firmware, ram_mb, mac_address, ssh_port,
                       notes, public_ip, ip_country, ip_region, ip_city, ip_isp, ip_asn,
                       created_at, last_seen, q.status AS agent_job, q.version AS job_version, a.status AS observed, a.observed_at
-               FROM routers r LEFT JOIN equipment e ON e.router_id=r.id
+               FROM routers r LEFT JOIN ssh_checks c ON c.router_id=r.id LEFT JOIN equipment e ON e.router_id=r.id
                LEFT JOIN releases_queue q ON q.router_id=r.id AND q.status IN ('queued','installing','verifying')
                LEFT JOIN samples m ON m.router_id=r.id AND m.stamp=(
                    SELECT MAX(stamp) FROM samples WHERE router_id=r.id) """

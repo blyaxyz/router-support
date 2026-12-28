@@ -96,3 +96,12 @@ CREATE TABLE IF NOT EXISTS server_samples (
     online INTEGER, devices INTEGER, sessions INTEGER, pending INTEGER,
     updates INTEGER, errors INTEGER
 );
+
+-- Lossless hourly batches. Keep the latest readings in samples for live queries.
+CREATE TABLE IF NOT EXISTS sample_archive (
+    router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+    stamp INTEGER NOT NULL,
+    payload BLOB NOT NULL,
+    PRIMARY KEY(router_id,stamp)
+);
+CREATE INDEX IF NOT EXISTS sample_archive_age ON sample_archive(stamp);

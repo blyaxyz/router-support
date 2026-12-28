@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.auth import require_engineer
 from backend.schemas import MetricName
+from backend.services import telemetry as readings
 from backend.services.releases import supports_rollout
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_engineer)])
@@ -319,10 +320,11 @@ def telemetry(
 ):
     duration = int(hours) * 3600
     with request.app.state.database.connect() as db:
-        rows = db.execute(
-            """SELECT data,stamp FROM samples WHERE router_id=(
-                          SELECT id FROM routers WHERE uuid=?) AND stamp>=?
-                          ORDER BY stamp""",
-            (router_uuid, int(time.time()) - duration),
-        )
+        router = db.execute("SELECT id FROM routers WHERE uuid=?", (router_uuid,)).fetchone()
+        if not router:
+            return []
+        since = int(time.time()) - duration
+        rows = readings.history(db, router[0], since)
+        if metric in readings.NETWORK:
+            rows = readings.probes(rows, since)
         return reduce_samples(rows, duration // 360, metric)

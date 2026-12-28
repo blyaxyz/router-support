@@ -77,6 +77,7 @@ function serverPage() {
     lastCert = 0,
     history = [],
     lastHistory = 0;
+  let selectedStamp;
   let key = 'cpu',
     hours = 1,
     selectedCheck = '',
@@ -95,6 +96,7 @@ function serverPage() {
     button.append(node('span', title), value, caption);
     if (format === percent) button.append(meter);
     button.onclick = () => {
+      selectedStamp = null;
       key = id;
       showDetail();
       if (matchMedia('(max-width:760px)').matches) detail.scrollIntoView({ block: 'nearest' });
@@ -254,6 +256,7 @@ function serverPage() {
     const points = history.filter(
       (p) => p.stamp >= start && p.stamp <= x.stamp && Number.isFinite(p[key])
     );
+    const focused = plot.contains(document.activeElement);
     plot.replaceChildren();
     stats.replaceChildren();
     if (points.length < 2) plot.append(node('p', 'График появится после двух минутных замеров.'));
@@ -313,7 +316,8 @@ function serverPage() {
         e.preventDefault();
         inspect(Math.max(0, Math.min(points.length - 1, targets[e.key])));
       };
-      function inspect(i) {
+      function inspect(i, manual = true) {
+        if (manual) selectedStamp = points[i].stamp;
         cursor = i;
         const p = points[i];
         marker.style.left = (100 * (p.stamp - start)) / (hours * 3600) + '%';
@@ -321,7 +325,18 @@ function serverPage() {
         svg.setAttribute('aria-valuenow', String(i));
         svg.setAttribute('aria-valuetext', point.textContent);
       }
-      inspect(points.length - 1);
+      const nearest =
+        selectedStamp == null
+          ? points.length - 1
+          : points.reduce(
+              (best, p, i) =>
+                Math.abs(p.stamp - selectedStamp) < Math.abs(points[best].stamp - selectedStamp)
+                  ? i
+                  : best,
+              0
+            );
+      inspect(nearest, false);
+      if (focused) svg.focus({ preventScroll: true });
       svg.onpointermove = svg.onpointerdown = (e) => {
         const rect = svg.getBoundingClientRect();
         const t = start + (hours * 3600 * (e.clientX - rect.left)) / rect.width;
@@ -385,14 +400,7 @@ function serverPage() {
       pending: ['Открыть задачи', tasksPage],
       updates: ['К обновлениям', updatePage],
       errors: ['Ошибки в журнале', () => openJournal('', '', { level: 'ERROR', period: '24' })],
-      online: [
-        'Роутеры без SSH',
-        () => {
-          overview();
-          elements.search.value = '';
-          filterOverview('degraded');
-        },
-      ],
+      online: ['Роутеры без SSH', () => temporaryFleetFilter('degraded')],
     };
     facts.replaceChildren(dataList(rows[key]));
     if (links[key]) facts.append(action(...links[key]));

@@ -36,6 +36,7 @@ def test_repair(site, monkeypatch):
     with state.database.connect() as db:
         db.execute("UPDATE ssh_checks SET last_retry=0")
     assert not retry()
+    assert client.get(BASE, headers=ADMIN).json()["ssh_last_success"] > 0
     assert client.post(BASE + "/repair", headers=ADMIN).is_success
     assert retry()
     assert client.get(BASE + "/actions", headers=ADMIN).json()[0]["status"] == "sent"

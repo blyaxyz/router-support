@@ -1215,7 +1215,14 @@ async function internetPage(r) {
       for (const [key, value] of [
         ['Потери · 1.1.1.1', last.loss == null ? '—' : last.loss + ' %'],
         ['9.9.9.9', last.second == null ? '—' : last.second ? 'Отвечает' : 'Нет ответа'],
-        ['DNS', last.dns_ms == null ? '—' : last.dns_ms + ' мс'],
+        [
+          'DNS',
+          last.dns_ok === 0
+            ? 'Проверка не прошла'
+            : last.dns_ms == null
+              ? 'Нет замера'
+              : last.dns_ms + ' мс',
+        ],
         ['Джиттер', last.jitter == null ? '—' : last.jitter + ' мс'],
       ]) {
         const tile = node('div');
@@ -1223,6 +1230,16 @@ async function internetPage(r) {
         tiles.append(tile);
       }
       box.append(tiles);
+      if (x.probes_day != null)
+        box.append(
+          node(
+            'small',
+            'Парных проверок за сутки · ' +
+              x.probes_day +
+              ' · Оба адреса недоступны · ' +
+              x.dual_failures_day
+          )
+        );
     } else box.append(node('p', 'Нет парных измерений. Проверьте версию агента и облегчённый режим.'));
     grid(
       box,

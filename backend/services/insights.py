@@ -3,6 +3,8 @@
 import json
 from collections import defaultdict
 
+from backend.services.telemetry import history
+
 
 def score(router, now):
     reasons = []
@@ -74,11 +76,16 @@ def connectivity(db, rid, now):
     last = None
     coverage = [0, 0]
     points = []
-    for stamp, data in db.execute(
-        "SELECT stamp,data FROM samples WHERE router_id=? AND stamp>=? ORDER BY stamp",
-        (rid, now - 30 * 86400),
-    ):
-        m = json.loads(data)
+    previous_uptime = None
+    last_probe = None
+    for row in history(db, rid, now - 30 * 86400):
+        stamp = row["stamp"]
+        m = json.loads(row["data"])
+        uptime = m.get("uptime")
+        reboot = previous_uptime is not None and uptime is not None and uptime < previous_uptime
+        previous_uptime = uptime
+        if reboot:
+            last_probe = last = None
         if last and 0 < stamp - last <= 120 and "rx" in m and "tx" in m:
             for i, days in enumerate((1, 30)):
                 dt = max(0, stamp - max(last, now - days * 86400))
@@ -87,8 +94,11 @@ def connectivity(db, rid, now):
         last = stamp
         if "second" not in m or "loss" not in m:
             continue
-        if points and m.get("probe") == points[-1]["probe"]:
+        if last_probe is not None and m.get("probe") == last_probe:
             continue
+        last_probe = m.get("probe")
+        if last_probe is not None and uptime is not None:
+            stamp -= int(max(0, uptime - last_probe))
         if points and stamp - points[-1]["stamp"] > 600 and start:
             gaps.append([start, points[-1]["stamp"]])
             start = None
@@ -99,6 +109,7 @@ def connectivity(db, rid, now):
                 "second": m["second"],
                 "loss": m["loss"],
                 "dns_ms": m.get("dns_ms"),
+                "dns_ok": m.get("dns_ok"),
                 "jitter": m.get("jitter"),
             }
         )
@@ -109,7 +120,10 @@ def connectivity(db, rid, now):
             start = None
     if start:
         gaps.append([start, None if now - points[-1]["stamp"] < 600 else points[-1]["stamp"]])
+    daily = [p for p in points if p["stamp"] >= now - 86400]
     return dict(
+        probes_day=len(daily),
+        dual_failures_day=sum(p["loss"] == 100 and not p["second"] for p in daily),
         traffic=traffic,
         coverage=coverage,
         gaps=gaps[-30:][::-1],

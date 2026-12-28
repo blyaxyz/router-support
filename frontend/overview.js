@@ -79,6 +79,47 @@ function setFleetMode(mode) {
   byId('overview').classList.toggle('table-mode', fleetMode === 'table');
   byId('overview').classList.toggle('monitor-mode', fleetMode === 'monitor');
 }
+let returnToFleet;
+function temporaryFleetFilter(status) {
+  const back = byId('return-fleet');
+  if (!returnToFleet) {
+    const fields = ['search', 'filter', 'sort', 'group', 'inventory-sort', 'inventory-size'];
+    const values = fields.map((id) => byId(id).value);
+    const saved = {
+      page: fleetPage,
+      scroll: inventoryScroll,
+      mode: fleetMode,
+      descending: inventoryDescending,
+      monitor: { ...monitorPrefs },
+      view: inventoryView,
+      expanded: byId('inventory-toggle').getAttribute('aria-expanded'),
+    };
+    returnToFleet = () => {
+      returnToFleet = null;
+      back.hidden = true;
+      setFleetMode(saved.mode);
+      byId('inventory-views')
+        .querySelector('[data-view="' + saved.view + '"]')
+        .click();
+      fields.forEach((id, i) => (byId(id).value = values[i]));
+      inventoryDescending = saved.descending;
+      restoreMonitor(saved.monitor);
+      byId('inventory-toggle').setAttribute('aria-expanded', saved.expanded);
+      storePref('inventory', { view: saved.view, size: Number(byId('inventory-size').value) });
+      fleetPage = saved.page;
+      inventoryScroll = saved.scroll;
+      rememberFilters();
+      storePref('fleet-mode', saved.mode);
+      overview(true);
+    };
+  }
+  back.onclick = returnToFleet;
+  back.hidden = false;
+  overview();
+  elements.search.value = '';
+  restoreMonitor({ ...monitorPrefs, issues: false }, false);
+  filterOverview(status);
+}
 function initOverview() {
   initInventory();
   const resetMonitor = setupMonitor();
@@ -127,6 +168,13 @@ function fleetSlice(rows) {
   const pages = Math.max(1, Math.ceil(rows.length / size));
   fleetPage = Math.min(fleetPage, pages);
   const start = (fleetPage - 1) * size;
+  const filterCount = [
+    byId('filter').value,
+    byId('group').value,
+    fleetMode === 'monitor' && monitorPrefs.issues,
+    fleetMode === 'monitor' && monitorPrefs.sort !== 'name',
+  ].filter(Boolean).length;
+  byId('inventory-toggle').textContent = 'Фильтры' + (filterCount ? ' · ' + filterCount : '');
   byId('summary-count').textContent = rows.length
     ? start + 1 + '–' + Math.min(start + size, rows.length) + ' из ' + rows.length
     : 'Нет устройств по выбранным условиям';

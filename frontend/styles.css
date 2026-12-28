@@ -1701,3 +1701,46 @@ body:has(.own-device-session) #on-duty { display:none; }
  .backup-list td:nth-child(4) { width:100%; color:var(--muted); }
  .backup-list td:empty { display:none; }
 }
+
+/* Синхронизация списков и компактный мониторинг */
+.work-block .list-sync { display:block; font-size:.77rem; margin-bottom:8px; }
+.work-block .list-sync.stale { color:var(--danger,#f89772); }
+#on-duty .duty-more { display:none; }
+#return-fleet { margin:0 0 10px; }
+#monitor .monitor-fold { min-width:0; border-radius:13px; padding:0 13px; overflow-wrap:anywhere; }
+.monitor-fold summary { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:5px 10px; padding:12px 0; cursor:pointer; }
+.monitor-fold summary::after { content:'＋'; grid-column:3; grid-row:1; color:var(--accent); }
+.monitor-fold[open] summary::after { content:'−'; }
+.monitor-fold summary small { grid-column:1/-1; }
+.monitor-fold .status { font-size:.74rem; }
+.monitor-fold small { color:var(--muted); font-size:.78rem; display:block; }
+.monitor-fold dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:10px; padding-block:12px; border-top:1px solid var(--line); }
+.monitor-fold dt { color:var(--muted); font-size:.76rem; }
+.monitor-fold dd { margin:3px 0 0; font-size:.88rem; font-weight:600; }
+.monitor-fold button { margin:10px 0; }
+@media(max-width:760px) {
+ #on-duty { gap:5px; padding:5px 8px; margin-bottom:8px; }
+ #on-duty .duty-more { display:block; }
+ #on-duty:not(.expanded) button:nth-child(n+4) { display:none; }
+ #on-duty button:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ #on-duty button,#overview #shortcuts button,.issue-row button,#overview #release-bar button { min-height:44px; }
+ #overview.monitor-mode .fleet-head { margin:6px 0; }
+ #overview.monitor-mode .toolbar { grid-template-columns:minmax(0,1fr) auto; gap:6px; padding:6px; }
+ #overview.monitor-mode .search-field { grid-column:1; min-width:0; }
+ #overview.monitor-mode #inventory-toggle { display:block; padding:7px; font-size:.78rem; min-height:44px; }
+ #overview.monitor-mode:has(#inventory-toggle[aria-expanded=false]) :is(#shortcuts,#group,#filter,#monitor-tools > :not(:first-child)) { display:none; }
+ #overview.monitor-mode #monitor-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+ #overview.monitor-mode #monitor-tools select { min-height:40px; }
+ #overview.monitor-mode:has(#inventory-toggle[aria-expanded=false]) #monitor-tools select:first-child { grid-column:1/-1; }
+ #overview.monitor-mode .metric { padding:5px 7px; }
+ #overview.monitor-mode .summary { gap:5px; margin:6px 0; }
+ #overview.monitor-mode .fleet-switch { margin:4px 0; gap:4px; }
+ #overview.monitor-mode #pages-top { display:none; }
+ #overview.monitor-mode .sync-row { margin:6px 0; }
+}
+.telemetry-groups { display:flex; flex-wrap:wrap; gap:5px; }
+.telemetry-groups button { min-height:38px; padding:7px 10px; font-size:.8rem; }
+.telemetry-groups button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+.device-metrics .device-tile[hidden] { display:none; }
+.device-layout .metric-explanation { display:block; margin:9px 0 0; }
+.device-layout .graph-controls select { max-width:100%; }

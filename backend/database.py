@@ -126,6 +126,7 @@ class Database:
             connection.executescript(SCHEMA)
             connection.executescript(Path(__file__).with_name("operations.sql").read_text())
             additions = {
+                "ssh_checks": {"last_success": "INTEGER DEFAULT 0"},
                 "tasks": {
                     "deadline": "INTEGER DEFAULT 0",
                     "period": "INTEGER DEFAULT 0",

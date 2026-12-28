@@ -15,7 +15,7 @@ KEY_FILE="$CONFIG_DIR/id_router_support"
 KNOWN_HOSTS="/root/.ssh/known_hosts"
 TUNNEL_PID=""
 TUNNEL_CONNECTED="false"
-AGENT_VERSION="2026.12.27.5"
+AGENT_VERSION="2026.12.28.2"
 NOTIFIED_VERSION=""
 HTTP_RESPONSE=""
 
@@ -496,6 +496,7 @@ guard_begin() {
 }
 
 collect_metrics() {
+    EXTENDED=""
     # Carry counters in the heartbeat process, without writing flash.
     now_up="$(cut -d. -f1 /proc/uptime)"
     cpu_now="$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6;exit}' /proc/stat)"
@@ -511,22 +512,79 @@ collect_metrics() {
         temp="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true)"
         case "$flash" in ''|*[!0-9]*) ;; *) stats="$stats,\"flash\":$flash" ;; esac
         case "$temp" in ''|*[!0-9]*) ;; *) stats="$stats,\"temp\":$((temp / 1000))" ;; esac
-        wan="$(ip route show default 2>/dev/null | awk '/^default/{for(i=1;i<NF;i++)if($i=="dev"){print $(i+1);exit}}')"
-        if [ -n "$wan" ] && [ -r "/sys/class/net/$wan/statistics/rx_bytes" ]; then
-            net="$now_up $(cat "/sys/class/net/$wan/statistics/rx_bytes") $(cat "/sys/class/net/$wan/statistics/tx_bytes")"
-            delta="$(awk -v old="${NET_PREV:-}" -v new="$net" 'BEGIN{
-              split(old,a);split(new,b);d=b[1]-a[1]
-              if(old!="" && d>0 && b[2]>=a[2] && b[3]>=a[3])
+        extended="$(awk 'NR==1 && $1~/^[0-9.]+$/{printf ",\"load1\":%.2f",$1}' /proc/loadavg 2>/dev/null || true)"
+        if [ -r /proc/sys/net/netfilter/nf_conntrack_count ] && [ -r /proc/sys/net/netfilter/nf_conntrack_max ]; then
+            extended="$extended$(awk 'NR==1{n=$1} NR==2 && $1>0 {printf ",\"connections\":%.0f,\"conntrack_pct\":%.1f",n,100*n/$1}' /proc/sys/net/netfilter/nf_conntrack_count /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || true)"
+        fi
+        route="$(ip route show default 2>/dev/null | awk '/^default/{print;exit}')"
+        wan="$(printf '%s\n' "$route" | awk '{for(i=1;i<NF;i++)if($i=="dev"){print $(i+1);exit}}')"
+        if [ "${WAN_PREV:-}" != "$wan" ]; then NET_PREV=""; fi
+        WAN_PREV="$wan"
+        if [ -n "$wan" ]; then
+            gateway="$(printf '%s\n' "$route" | awk '{for(i=1;i<NF;i++)if($i=="via"){print $(i+1);exit}}')"
+            if [ -n "${ROUTE_PREV:-}" ] && [ "$ROUTE_PREV" != "$wan/$gateway" ]; then
+                ROUTE_CHANGES=$(( ${ROUTE_CHANGES:-0} + 1 ))
+            fi
+            ROUTE_PREV="$wan/$gateway"
+            extended="$extended,\"wan_changes\":${ROUTE_CHANGES:-0}"
+            base="/sys/class/net/$wan"
+            speed="$(cat "$base/speed" 2>/dev/null || true)"
+            case "$speed" in ''|*[!0-9]*|0) ;; *) extended="$extended,\"link_mbps\":$speed" ;; esac
+            net="$(cat "$base"/statistics/rx_bytes "$base"/statistics/tx_bytes \
+                "$base"/statistics/rx_errors "$base"/statistics/tx_errors \
+                "$base"/statistics/rx_dropped "$base"/statistics/tx_dropped 2>/dev/null | tr '\n' ' ')"
+            delta="$(awk -v old="${NET_PREV:-}" -v new="$now_up $net" 'BEGIN{
+              n=split(old,a);m=split(new,b);d=b[1]-a[1]
+              if(n==7 && m==7 && d>0 && b[2]>=a[2] && b[3]>=a[3])
                 printf ",\"rx\":%.0f,\"tx\":%.0f",(b[2]-a[2])/d,(b[3]-a[3])/d
             }')"
-            NET_PREV="$net"
+            NET_PREV="$now_up $net"
             stats="$stats$delta"
+            extended="$extended$(awk -v net="$net" 'BEGIN{if(split(net,b)==6)printf ",\"wan_errors\":%.0f,\"wan_drops\":%.0f",b[3]+b[4],b[5]+b[6]}')"
         fi
         if command -v iw >/dev/null 2>&1; then
-            stations="$(iw dev 2>/dev/null | awk '/Interface/{print $2}' | while read -r dev; do
-                iw dev "$dev" station dump 2>/dev/null || true
-            done | awk '/^Station /{n++}END{print n+0}')"
-            stats="$stats,\"wifi\":$stations"
+            radios="$(iw dev 2>/dev/null | awk '/Interface/{print $2}')"
+            if [ -n "$radios" ]; then
+                stations="$(printf '%s\n' "$radios" | while read -r dev; do
+                    iw dev "$dev" station dump 2>/dev/null || true
+                done | awk '/^Station /{n++}
+                  $1=="signal:" && $2~/^-[0-9]+$/ {if($2 < -75) weak++; seen++}
+                  $1=="tx" && $2=="retries:" {retries+=$3; known++}
+                  END{printf "%.0f ",n+0
+                      if(seen)printf ",\"weak_wifi\":%.0f",weak+0
+                      if(known)printf ",\"wifi_retries\":%.0f",retries}')"
+                stats="$stats,\"wifi\":${stations%% *}"
+                extended="$extended${stations#* }"
+                # First active channel per band. Keep previous counters in RAM only.
+                survey="$(printf '%s\n' "$radios" | while read -r dev; do
+                    iw dev "$dev" survey dump 2>/dev/null || true
+                done | awk '
+                    /frequency:/ {band=0; if (/in use/) {
+                        if ($2>=2400 && $2<2500) band=2
+                        if ($2>=4900 && $2<5925) band=5
+                        if (seen[band]++) band=0
+                        if (band) f[band]=$2
+                    }}
+                    band && /noise:/ {noise[band]=$2}
+                    band && /channel active time:/ {a[band]=$4}
+                    band && /channel busy time:/ {b[band]=$4}
+                    END{for(i in f) print i,f[i],a[i]+0,b[i]+0,noise[i]+0}')"
+                air="$(awk -v old="${LAST_SURVEY:-}" '
+                    BEGIN{n=split(old,rows,";");for(i=1;i<=n;i++){
+                        split(rows[i],r); active[r[2]]=r[3];busy[r[2]]=r[4]
+                    }}
+                    NF==5 {
+                        dt=$3-active[$2]; used=$4-busy[$2]
+                        if(active[$2]>0 && dt>0 && used>=0 && used<=dt)
+                            printf ",\"busy_%sg\":%.1f",$1,100*used/dt
+                        if($5<0)printf ",\"noise_%sg\":%.0f",$1,$5
+                    }' <<SURVEY
+$survey
+SURVEY
+                )"
+                LAST_SURVEY="$(printf '%s' "$survey" | tr '\n' ';')"
+                extended="$extended$air"
+            fi
         fi
         for service in v2raya nfqws2; do
             running=0
@@ -536,10 +594,15 @@ collect_metrics() {
         if [ -z "${LAST_PING:-}" ] || [ "$((now_up - LAST_PING))" -ge 300 ]; then
             LAST_PING="$now_up"
             quality=""
-            dns_start="$(awk '{printf "%d",$1*1000}' /proc/uptime)"
-            if timeout 4 nslookup openwrt.org >/dev/null 2>&1; then
-                dns_end="$(awk '{printf "%d",$1*1000}' /proc/uptime)"
-                quality=",\"dns_ms\":$((dns_end - dns_start))"
+            DNS_OK=""
+            dns_start="$(awk '{printf "%.0f",$1*1000}' /proc/uptime)"
+            if command -v timeout >/dev/null 2>&1 && command -v nslookup >/dev/null 2>&1; then
+                DNS_OK=0
+                if timeout 4 nslookup openwrt.org >/dev/null 2>&1; then
+                    DNS_OK=1
+                    dns_end="$(awk '{printf "%.0f",$1*1000}' /proc/uptime)"
+                    quality=",\"dns_ms\":$((dns_end - dns_start))"
+                fi
             fi
             second=0
             if ping -c 1 -W 2 9.9.9.9 >/dev/null 2>&1; then second=1; fi
@@ -551,6 +614,10 @@ collect_metrics() {
               /min\/avg/{split($4,a,"/");printf ",\"ping\":%.1f",a[2]}')"
         fi
         stats="$stats${probe:-}"
+        if [ -n "${DNS_OK:-}" ]; then extended="$extended,\"dns_ok\":$DNS_OK"; fi
+        EXTENDED="$extended"
+    else
+        NET_PREV="" LAST_PING="" LAST_SURVEY="" probe="" quality=""
     fi
     METRICS=",\"metrics\":{$stats}"
 }
@@ -577,15 +644,15 @@ tunnel_error() {
 
 write_tunnel_status() {
     # Monotonic time avoids false stale reports when the router synchronizes NTP.
-    printf '%s %s %s %s %s %s %s\n' "$1" "$tunnel_attempt" "$recoveries" \
-        "${TUNNEL_PID:-0}" "$last_error" "$(cut -d. -f1 /proc/uptime)" "${REVERSE_PORT:-0}" \
+    printf '%s %s %s %s %s %s %s %s\n' "$1" "$tunnel_attempt" "$recoveries" \
+        "${TUNNEL_PID:-0}" "$last_error" "$(cut -d. -f1 /proc/uptime)" "${REVERSE_PORT:-0}" "${tunnel_start:-0}" \
         > "$TUNNEL_DIR/status.tmp" && mv "$TUNNEL_DIR/status.tmp" "$TUNNEL_DIR/status"
 }
 
 read_tunnel_status() {
     TUNNEL_REPORT=""
     report_pid=0
-    if ! { read -r phase attempts resets report_pid reason tick active_port < "$TUNNEL_DIR/status"; } 2>/dev/null ||
+    if ! { read -r phase attempts resets report_pid reason tick active_port run_since < "$TUNNEL_DIR/status"; } 2>/dev/null ||
         [ "$(( $(cut -d. -f1 /proc/uptime) - tick ))" -gt 35 ]; then
         phase=stopped attempts=0 resets=0 report_pid=0 reason=none active_port=0
     fi
@@ -653,6 +720,12 @@ heartbeat() {
     read_tunnel_status
     if [ -z "${HARDWARE_JSON:-}" ]; then HARDWARE_JSON="$(hardware_info)"; fi
     extra=",\"hardware\":$HARDWARE_JSON"
+    if [ -n "${METRICS:-}" ] && [ "${LITE_MODE:-true}" != true ]; then
+        if [ "$phase" = running ] && [ "${run_since:-0}" -gt 0 ] && [ "$now_up" -ge "$run_since" ]; then
+            EXTENDED="$EXTENDED,\"ssh_process_s\":$((now_up - run_since))"
+        fi
+        if [ -n "$EXTENDED" ]; then extra="$extra,\"telemetry\":{${EXTENDED#,}}"; fi
+    fi
     approved_job=""
     if [ -s "$CONFIG_DIR/reboot-approval" ] && [ -f /tmp/router-support-reboot-active ]; then
         read -r job_id job_end < "$CONFIG_DIR/reboot-approval" || return 1
@@ -835,6 +908,7 @@ run_tunnel() {
         fi
         tunnel_attempt=$((tunnel_attempt + 1))
         log "connecting reverse SSH tunnel to $SSH_HOST:$SSH_SERVER_PORT (server port $REVERSE_PORT, attempt $tunnel_attempt)"
+        tunnel_start="$(cut -d. -f1 /proc/uptime)"
         start_tunnel 2>"$TUNNEL_DIR/error"
         forced=0
         while kill -0 "$TUNNEL_PID" 2>/dev/null; do

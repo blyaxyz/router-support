@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.fleet import CustomerFields
 from backend.auth import require_engineer
-from backend.services import infrastructure as server_metrics
+from backend.services import infrastructure as server_metrics, telemetry
 from backend.services.actions import CHECKS, GUARDED, script
 from backend.services.maintenance import remote, snapshot
 from backend.services.releases import number
@@ -80,8 +80,10 @@ def heartbeat_check(database, row, listening):
     with database.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute(
-            "UPDATE ssh_checks SET stamp=?,ok=?,misses=? WHERE router_id=? AND stamp=?",
-            (now, ok, check["misses"] + 1 if listening and not ok else 0, rid, check["stamp"]),
+            """UPDATE ssh_checks SET stamp=?,ok=?,misses=?,last_success=?
+               WHERE router_id=? AND stamp=?""",
+            (now, ok, check["misses"] + 1 if listening and not ok else 0,
+             now if ok else check["last_success"], rid, check["stamp"]),
         ).rowcount:
             return False
         if listening and not ok and check["misses"] == 0:
@@ -626,6 +628,10 @@ async def housekeeping(manager):
         except Exception:
             previous = None
             logging.exception("Cannot sample server metrics")
+        try:
+            await asyncio.to_thread(telemetry.compact, manager.database)
+        except Exception:
+            logging.exception("Cannot compact telemetry")
         await asyncio.sleep(60)
 
 

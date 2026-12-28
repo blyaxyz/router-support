@@ -66,7 +66,14 @@ class RegisterResponse(BaseModel):
     heartbeat_interval: int = 30
 
 
+ExtraMetric = Literal[
+    "load1", "connections", "conntrack_pct", "wan_changes", "wan_errors", "wan_drops",
+    "link_mbps", "weak_wifi", "wifi_retries", "dns_ok", "ssh_process_s",
+    "busy_2g", "busy_5g", "noise_2g", "noise_5g",
+]
+
 MetricName = Literal[
+    ExtraMetric, "ssh_attempts", "ssh_restarts",
     "cpu",
     "ram",
     "flash",
@@ -109,6 +116,7 @@ class TunnelReport(BaseModel):
 
 
 class HeartbeatRequest(BaseModel):
+    telemetry: dict[ExtraMetric, FiniteFloat] | None = None
     hardware: Hardware | None = None
     quality: dict[Literal["probe", "dns_ms", "second", "jitter"], FiniteFloat] | None = None
     approved_reboot: int = Field(default=0, ge=0, le=10**15)
@@ -187,6 +195,8 @@ class PendingConnectionResponse(BaseModel):
 
 
 class RouterResponse(BaseModel):
+    ssh_last_success: int | None = None
+    ssh_last_retry: int | None = None
     hardware: Hardware | None = None
     drops: int = 0
     last_backup: int | None = None

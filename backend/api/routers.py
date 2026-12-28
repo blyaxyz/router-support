@@ -421,6 +421,13 @@ def heartbeat(
                 (result, stamp, result, router_id, int(ident)),
             )
         if payload.metrics:
+            if payload.telemetry:
+                payload.metrics.update(payload.telemetry)
+            if payload.tunnel_diag:
+                payload.metrics.update(
+                    ssh_attempts=payload.tunnel_diag.attempts,
+                    ssh_restarts=payload.tunnel_diag.restarts,
+                )
             if payload.quality:
                 payload.metrics.update(payload.quality)
             connection.execute(
