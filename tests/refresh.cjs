@@ -24,6 +24,8 @@ const { chromium } = require('playwright-core'),
         nfqws2: 1,
       };
       let active = true;
+      const decisions = [];
+      let resumed = 0;
       let backupCount = 10,
         accountCount = 14,
         listFailure = false,
@@ -87,6 +89,20 @@ const { chromium } = require('playwright-core'),
         if (p === '/api/routers/' + r.uuid + '/notes' && route.request().method() === 'PUT') {
           r.notes = route.request().postDataJSON().notes;
           return route.fulfill({ json: { notes: r.notes } });
+        }
+        if (p.endsWith('/support/start')) {
+          assert.equal(p, '/api/routers/' + r.uuid + '/support/start');
+          resumed++;
+          active = true;
+          return route.fulfill({
+            json: { id: 2, expires_at: new Date(Date.now() + 3600000).toISOString() },
+          });
+        }
+        if (p.endsWith('/actions/12/decision')) {
+          assert.equal(p, '/api/routers/' + r.uuid + '/actions/12/decision');
+          assert(active);
+          decisions.push(route.request().postDataJSON().decision);
+          return route.fulfill({ json: { ok: true } });
         }
         if (p.endsWith('/actions')) {
           const version = ++actionVersion;
@@ -309,7 +325,15 @@ const { chromium } = require('playwright-core'),
         if (p.endsWith('connection-token'))
           json = { token: 'test', ssh_host: 'example.test', ssh_port: 22 };
         if (active && p.endsWith('/active'))
-          json = [{ id: 1, uuid: r.uuid, started_at: new Date().toISOString() }];
+          json = [
+            {
+              id: resumed ? 2 : 1,
+              uuid: r.uuid,
+              actor: 'admin',
+              expires_at: new Date(Date.now() + 3600000).toISOString(),
+              started_at: new Date().toISOString(),
+            },
+          ];
         if (p.endsWith('/metrics'))
           json = Array.from({ length: 60 }, (_, i) => ({
             ...metrics,
@@ -423,6 +447,30 @@ const { chromium } = require('playwright-core'),
       await page.locator('#rail-overview[aria-current="page"]').waitFor({ state: 'attached' });
       await page.locator('#rail-updates .rail-count:not([hidden])').waitFor({ state: 'attached' });
       if (mobile) {
+        const nav = page.locator('#quick-nav');
+        assert.equal(await nav.locator('button').count(), 4);
+        for (const [w, h] of [
+          [width, 650],
+          [740, 360],
+          [width, 900],
+        ]) {
+          await page.setViewportSize({ width: w, height: h });
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+          await page.waitForFunction(
+            () =>
+              getComputedStyle(document.documentElement).getPropertyValue('--quick-nav-height') ===
+              byId('quick-nav').offsetHeight + 'px'
+          );
+          assert(
+            await nav.evaluate((el) => Math.abs(el.getBoundingClientRect().bottom - innerHeight) < 1)
+          );
+          assert(
+            await page
+              .locator('#on-duty')
+              .evaluate((el) => el.getBoundingClientRect().top === 0 && el.offsetHeight > 0)
+          );
+          assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        }
         await page.locator('#quick-nav [data-section="Поддержка"]').click();
         await page.locator('#quick-nav [data-section="Обзор"]').click();
         await page.locator('#rail-open').click();
@@ -985,7 +1033,7 @@ const { chromium } = require('playwright-core'),
       await page.keyboard.press('Escape');
       await device.locator('.device-tile').filter({ hasText: 'RAM' }).click();
       assert.equal(await device.getByLabel('Показатель', { exact: true }).inputValue(), 'ram');
-      assert.equal(await page.locator('#on-duty').isVisible(), false);
+      assert.equal(await page.locator('#on-duty').isVisible(), mobile);
       await period.selectOption('168');
       async function check(online, session) {
         active = session;
@@ -1122,6 +1170,28 @@ const { chromium } = require('playwright-core'),
       await support('Задачи');
       await page.locator('.guard-clock').waitFor();
       await page.getByText('Откатить', { exact: true }).waitFor();
+      // The WAN reload terminated the previous SSH session while the page was open.
+      active = false;
+      const dialogs = [];
+      const agree = async (dialog) => {
+        dialogs.push(dialog.message());
+        await dialog.accept();
+      };
+      page.on('dialog', agree);
+      const decide = async (label) => {
+        const request = page.waitForResponse((response) =>
+          response.url().endsWith('/actions/12/decision')
+        );
+        await page.locator('.support-task').getByRole('button', { name: label, exact: true }).click();
+        await request;
+        await page.waitForFunction(() => !decidingTasks.size);
+      };
+      await decide('Проверить');
+      await decide('Оставить');
+      page.off('dialog', agree);
+      assert.match(dialogs[0], /Открыть новую сессию/);
+      assert.deepEqual(decisions, ['check', 'confirm']);
+      assert.equal(resumed, 1);
       await navigate('Сервер');
       const serverView = page.locator('#server-view');
       await serverView.getByText('98 / 100', { exact: true }).waitFor();

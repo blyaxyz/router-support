@@ -395,33 +395,55 @@ def task_decision(router_uuid: str, ident: int, data: Change, request: Request):
             "SELECT t.*,unixepoch(r.last_seen) seen FROM tasks t JOIN routers r ON r.id=t.router_id WHERE r.uuid=? AND t.id=? AND t.actor=?",
             (router_uuid, ident, request.state.actor["name"]),
         ).fetchone()
-        if not row or not allowed(db, row, now):
-            raise HTTPException(409, "Нужна исходная сессия")
+        if not row:
+            raise HTTPException(404, "Задача недоступна")
         if data.decision == "move":
+            if not allowed(db, row, now):
+                raise HTTPException(409, "Для переноса нужна исходная сессия и действующий доступ")
             if row["status"] != "queued" or data.at < now:
                 raise HTTPException(409, "Выберите будущее время ожидающей задачи")
             validate_plan(db, row, data.at, row["period"], row["remaining"], ident)
             db.execute("UPDATE tasks SET due=?,changed=? WHERE id=?", (data.at, now, ident))
             return {"ok": True}
-        if row["status"] != "waiting" or row["deadline"] <= now:
-            raise HTTPException(409, "Время подтверждения истекло")
+        if row["status"] != "waiting" or row["kind"] not in GUARDED:
+            raise HTTPException(409, "Задача уже не ожидает решения. Обновите список")
+        if row["deadline"] <= now:
+            raise HTTPException(409, "Время подтверждения истекло. Дождитесь отчёта об откате")
+        if not allowed(db, row, now, session=False):
+            raise HTTPException(409, "Проверьте срок доступа и согласие владельца устройства")
+        # A WAN reload can terminate the SSH forward. Only an already applied
+        # guard can be completed in a new session of the same operator and router.
+        # Keep the originating sid for the audit trail and scheduled operations.
+        current = db.execute(
+            """SELECT s.id FROM support_sessions s JOIN support_owners o ON o.session_id=s.id
+               WHERE s.router_id=? AND o.actor=? AND s.status='active'
+               AND unixepoch(s.expires_at)>? ORDER BY s.id DESC LIMIT 1""",
+            (row["router_id"], row["actor"], now),
+        ).fetchone()
+        if not current:
+            raise HTTPException(409, "Откройте сессию поддержки этого роутера и повторите действие")
+        sid = current["id"]
     if data.decision != "rollback":
-        if row["seen"] <= row["changed"] + 3:
+        if not row["seen"] or row["seen"] <= row["changed"] + 3:
             raise HTTPException(409, "Дождитесь следующего ответа HTTPS от агента")
         remote(
             manager,
             router_uuid,
             "ping -c 1 -W 3 1.1.1.1 >/dev/null && nslookup openwrt.org >/dev/null",
-            expected_sid=row["sid"],
+            expected_sid=sid,
             timeout=10,
         )
         if data.decision == "check":
             return {"ok": True}
+        with manager.database.connect() as db:
+            now = int(time.time())
+            if now >= row["deadline"] or not allowed(db, dict(row, sid=sid), now):
+                raise HTTPException(409, "Истёк срок подтверждения, доступа или сессии")
     result = remote(
         manager,
         router_uuid,
         f"/usr/sbin/router-support guard-{data.decision} {ident}",
-        expected_sid=row["sid"],
+        expected_sid=sid,
     )
     state = (result.decode().strip().splitlines() or [""])[-1]
     if state not in ("confirmed", "rolledback"):

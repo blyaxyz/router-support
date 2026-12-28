@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>Router Support Panel</title>
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/styles.css">
@@ -52,7 +52,7 @@
     </div></details>
     </div>
     <div id="expiring" class="stale" role="alert" hidden>Поддержка завершится менее чем через 5 минут.</div>
-    <div id="on-duty" hidden></div>
+    <div id="on-duty" role="region" aria-label="Активная сессия" hidden></div>
     <div id="workspace" hidden></div>
     <div id="overview">
     <button id="return-fleet" class="secondary" hidden>← Вернуться к выборке</button>

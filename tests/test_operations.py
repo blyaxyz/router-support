@@ -243,3 +243,72 @@ def test_server_samples_and_activity(manual_sample, site, monkeypatch):
     with state.database.connect() as db:
         assert not db.execute("SELECT 1 FROM server_samples WHERE stamp<=unixepoch()-86400").fetchone()
     assert "history" not in client.get("/api/infrastructure", headers=ADMIN).json()
+
+
+@pytest.mark.parametrize("decision", ["confirm", "rollback"])
+def test_guard_after_wan_reconnect(site, monkeypatch, decision):
+    client, state, _ = site
+    manager = state.session_manager
+    call = Mock(return_value=b"auto")
+    monkeypatch.setattr(ops, "snapshot", Mock())
+    monkeypatch.setattr(ops, "remote", call)
+    monkeypatch.setattr(manager, "access_spec", lambda uuid: (1, []))
+
+    def connect(actor):
+        with state.database.connect() as db:
+            db.execute("UPDATE routers SET agent_version='2026.12.28.2'")
+            db.execute("UPDATE support_sessions SET status='failed' WHERE status='active'")
+            sid = db.execute("""INSERT INTO support_sessions
+              (router_id,started_at,expires_at,status,token_digest,web_port,v2raya_port,nfqws2_port)
+              VALUES (1,datetime('now'),datetime('now','+1 hour'),'active',hex(randomblob(16)),31011,31012,31013)""").lastrowid
+            db.execute("INSERT INTO support_owners VALUES(?,?,0)", (sid, actor))
+            return sid
+
+    assert connect("bootstrap") == 1
+    url = BASE + "/actions"
+    submitted = client.post(url, headers=ADMIN, json=dict(kind="dns", value="9.9.9.9", confirm=True))
+    assert submitted.is_success, submitted.text
+    ident = submitted.json()["id"]
+    ops.process(manager)
+    path = f"{url}/{ident}/decision"
+
+    def decide(value):
+        return client.post(path, headers=ADMIN, json={"decision": value})
+
+    assert decide("check").status_code == 409  # no new heartbeat
+    with state.database.connect() as db:
+        db.execute("UPDATE tasks SET changed=unixepoch()-10 WHERE id=?", (ident,))
+        db.execute("UPDATE routers SET last_seen=datetime('now')")
+    assert decide("check").is_success
+    assert call.call_args.kwargs["expected_sid"] == 1
+    call.reset_mock()
+    with state.database.connect() as db:
+        db.execute("UPDATE support_sessions SET status='failed'")
+    assert decide("confirm").status_code == 409
+    connect("another")
+    assert decide("confirm").status_code == 403
+    sid = connect("bootstrap")
+    with state.database.connect() as db:
+        db.execute("INSERT OR REPLACE INTO equipment(router_id,consent,approved) VALUES(1,1,0)")
+    assert decide("confirm").status_code == 409
+    call.assert_not_called()
+    with state.database.connect() as db:
+        db.execute("UPDATE equipment SET approved=unixepoch()+500 WHERE router_id=1")
+    with state.database.connect() as db:
+        db.execute("UPDATE tasks SET deadline=unixepoch()-1 WHERE id=?", (ident,))
+    assert decide(decision).status_code == 409
+    call.assert_not_called()
+    with state.database.connect() as db:
+        db.execute("UPDATE tasks SET deadline=unixepoch()+170 WHERE id=?", (ident,))
+    check = decide("check")
+    assert check.is_success, check.text
+    assert call.call_args.kwargs["expected_sid"] == sid
+    state_name = "confirmed" if decision == "confirm" else "rolledback"
+    call.return_value = state_name.encode()
+    result = decide(decision)
+    assert result.is_success, result.text
+    assert call.call_args.args[2].endswith(f"guard-{decision} {ident}")
+    assert call.call_args.kwargs["expected_sid"] == sid
+    task = client.get(url, headers=ADMIN).json()[0]
+    assert task["status"] == state_name and task["sid"] == 1
+    assert decide(decision).status_code == 409

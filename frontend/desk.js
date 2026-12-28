@@ -253,10 +253,11 @@ function renderDesk() {
     if (!ownSession(r) || !operator()) continue;
     const session = state.sessions.get(r.uuid);
     duty.hidden = false;
-    duty.append(
-      action('Сессия №' + session.id + ' · ' + r.name, () => devicePage(r.uuid)),
-      node('span', '', 'remaining')
-    );
+    const current = action('', () => devicePage(r.uuid));
+    current.title = 'Сессия №' + session.id + ' · ' + r.name;
+    current.setAttribute('aria-label', current.title);
+    current.append(node('span', 'Сессия ', 'session-prefix'), '№' + session.id + ' · ' + r.name);
+    duty.append(current, node('span', '', 'remaining'));
     if (r.status === 'online')
       duty.append(
         action('Терминал', () => openTerminal(r)),
@@ -281,6 +282,7 @@ function renderDesk() {
       },
       'secondary duty-more'
     );
+    more.setAttribute('aria-label', 'Действия сессии');
     more.setAttribute('aria-expanded', String(duty.classList.contains('expanded')));
     duty.children[1].after(more);
     refreshTimers();

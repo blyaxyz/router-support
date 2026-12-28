@@ -1865,6 +1865,16 @@ function setupRail() {
     open = byId('rail-open'),
     theme = byId('theme');
   const mobile = matchMedia('(max-width:980px)');
+  const bars = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      document.documentElement.style.setProperty(
+        '--' + target.id + '-height',
+        target.offsetHeight + 'px'
+      );
+    }
+  });
+  bars.observe(quick);
+  bars.observe(byId('on-duty'));
   const role = admin() ? 'Администратор' : operator() ? 'Инженер' : 'Наблюдатель';
   const identity = byId('identity');
   identity.title = profile.name + ' · ' + role;

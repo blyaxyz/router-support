@@ -106,11 +106,13 @@ async function actionsPage(r) {
   health.append(repair);
   const form = block(root, 'Изменения на роутере');
   const list = block(root, 'Задачи');
-  const body = node('div');
+  const body = node('div', '', 'device-tasks');
+  let request = 0;
   list.append(action('Обновить список', load), body);
   async function load() {
+    const id = ++request;
     const rows = await api(`/api/routers/${uuid}/actions`);
-    if (!Array.isArray(rows) || !root.isConnected) return;
+    if (id !== request || !Array.isArray(rows) || !root.isConnected) return;
     taskTable(
       body,
       rows.map((t) => ({ ...t, uuid })),
@@ -265,7 +267,13 @@ function populateActions(form, r, session, load) {
         if (!Object.keys(data.radios).length) wifi.append(node('p', 'Радиомодули radioN не найдены'));
       })
     );
-  } else form.append(node('p', 'Для изменений нужна своя активная сессия и связь по SSH.'));
+  } else
+    form.append(
+      node(
+        'p',
+        'Для новых изменений нужна своя сессия и связь по SSH. Если сессия прервалась, выберите действие в ожидающей задаче ниже.'
+      )
+    );
 }
 async function networkPage(r, tab = 'lan') {
   const root = toolPage(r, 'Локальная сеть и Wi-Fi', tab);
@@ -634,6 +642,37 @@ Object.assign(taskStates, {
 });
 const checks = ['internet', 'ipv6', 'speed', 'ssh'];
 
+const decidingTasks = new Set();
+
+async function ensureDecisionSession(task) {
+  // A network reload can close the SSH forward before the inventory refreshes.
+  // Never use the start/stop toggle here. It could close a newly opened session.
+  const sessions = await api('/api/sessions/active');
+  const current = sessions.find((session) => session.uuid === task.uuid);
+  if (current) {
+    if (current.actor !== profile.name) throw Error('Устройство занято другим инженером');
+    return true;
+  }
+  if (sessions.some((session) => session.actor === profile.name))
+    throw Error('Сначала завершите поддержку другого роутера');
+  const name = state.routers.find((r) => r.uuid === task.uuid)?.name || task.name || task.uuid;
+  if (
+    !confirm(
+      'Для задачи №' +
+        task.id +
+        ' нужна связь с ' +
+        name +
+        '. Открыть новую сессию поддержки и продолжить? Таймер отката не изменится.'
+    )
+  )
+    return false;
+  const session = await api(`/api/routers/${task.uuid}/support/start`, 'POST');
+  state.sessions.set(task.uuid, { ...session, uuid: task.uuid, actor: profile.name });
+  refreshWorkspace();
+  if (session.backup_warning) alert(session.backup_warning);
+  return true;
+}
+
 function taskTable(box, rows, load) {
   if (!rows.length) {
     box.replaceChildren(node('p', 'Задач пока нет'));
@@ -670,9 +709,22 @@ function taskTable(box, rows, load) {
     if (t.remaining)
       result.append(node('small', 'Ещё ' + t.remaining + ' · каждые ' + t.period + ' мин'));
     const change = async (decision, at = 0) => {
-      await api(`/api/routers/${uuid}/actions/${t.id}/decision`, 'POST', { decision, at });
-      if (decision === 'check') alert('HTTPS, SSH, ping и DNS отвечают');
-      await load();
+      if (decidingTasks.has(t.id)) return;
+      decidingTasks.add(t.id);
+      for (const button of buttons.querySelectorAll('button')) button.disabled = true;
+      try {
+        if (t.status === 'waiting' && !(await ensureDecisionSession(t))) return;
+        await api(`/api/routers/${uuid}/actions/${t.id}/decision`, 'POST', { decision, at });
+        if (decision === 'check')
+          alert('HTTPS, SSH, ping и DNS отвечают. Чтобы сохранить изменения, нажмите «Оставить».');
+      } finally {
+        decidingTasks.delete(t.id);
+        for (const button of buttons.querySelectorAll('button')) button.disabled = false;
+        if (box.isConnected)
+          await load().catch((error) => {
+            byId('sync').textContent = error.message;
+          });
+      }
     };
     if (t.status === 'waiting') {
       const timer = node('strong', '', 'guard-clock');
@@ -688,6 +740,9 @@ function taskTable(box, rows, load) {
           ),
           action('Откатить', () => confirm('Вернуть предыдущую конфигурацию?') && change('rollback'))
         );
+    }
+    if (decidingTasks.has(t.id)) {
+      for (const button of buttons.querySelectorAll('button')) button.disabled = true;
     }
     if (t.status === 'owner') result.append(node('code', 'router-support approve-reboot ' + t.id));
     if (['owner', 'queued'].includes(t.status) && (mine || admin())) {
