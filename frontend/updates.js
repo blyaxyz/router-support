@@ -224,7 +224,7 @@ function versionLink(release) {
 }
 
 async function updatePage() {
-  const root = page('Обновления', 'Обновления');
+  const root = systemPage('Обновления', 'updates');
   root.id = 'update-center';
   const header = node('div', '', 'update-head');
   const time = node('small', 'Загрузка…');

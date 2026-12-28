@@ -278,6 +278,16 @@ const { chromium } = require('playwright-core'),
               };
         }
         if (p === '/api/accounts/me') json = actor;
+        if (p === '/api/accounts')
+          json = [
+            actor,
+            ...Array.from({ length: 14 }, (_, i) => ({
+              name: 'engineer-' + i,
+              role: 'engineer',
+              scope: r.uuid,
+              expires: now - 60,
+            })),
+          ];
         if (p === '/api/routers')
           json = [
             r,
@@ -397,7 +407,7 @@ const { chromium } = require('playwright-core'),
           'support overflow ' + name + ' ' + width
         );
       };
-      assert.equal(await page.locator('#nav .rail-item').count(), 8);
+      assert.equal(await page.locator('#nav .rail-item').count(), 4);
       await page.locator('#rail-overview[aria-current="page"]').waitFor({ state: 'attached' });
       await page.locator('#rail-updates .rail-count:not([hidden])').waitFor({ state: 'attached' });
       if (mobile) {
@@ -782,10 +792,39 @@ const { chromium } = require('playwright-core'),
         await tickets.getByText('Мои', { exact: true }).getAttribute('aria-pressed'),
         'true'
       );
-      await navigate('Переезд');
+      const system = (name) =>
+        page.locator('.system-nav').getByRole('button', { name, exact: true }).click();
+      await navigate('Сервер');
+      await system('Доступ');
+      const accounts = page.locator('#system-accounts');
+      await accounts.getByText('Это вы').waitFor();
+      assert.equal(await accounts.locator('.account-row').count(), 10);
+      await accounts.getByLabel('Следующая страница').click();
+      assert.equal(await accounts.locator('.account-row').count(), 5);
+      await accounts.getByLabel('Срок доступа').selectOption('active');
+      assert.equal(await accounts.locator('.account-row').count(), 1);
+      await accounts.getByLabel('Срок доступа').selectOption('expired');
+      await accounts.getByLabel('Поиск по учётным записям').fill('engineer-13');
+      assert.equal(await accounts.locator('.account-row').count(), 1);
+      await accounts.getByLabel('Фильтр по роли').selectOption('admin');
+      assert.equal(await accounts.locator('.account-row').count(), 0);
+      await accounts.locator('summary').click();
+      await accounts.locator('.account-form select').first().selectOption('admin');
+      assert(await accounts.locator('.account-form select').last().isDisabled());
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await system('Журнал');
+      await journal.locator('#logs-close').click();
+      assert(await accounts.isVisible());
+      await navigate('Обслуживание');
+      await system('Копии');
+      await page.getByLabel('Роутер для резервных копий').waitFor();
+      await page.getByText('Сравнить', { exact: true }).waitFor();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await system('Переезд');
       await page.getByText('Подключён', { exact: true }).first().waitFor();
       await page.getByLabel('Состояние переезда').selectOption('waiting');
       await page.getByText('Offline', { exact: true }).first().waitFor();
+      await page.locator('.move-guide summary').click();
       assert.equal(await page.locator('.move-command').count(), 3);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await support('Сессии');
@@ -1076,9 +1115,13 @@ const { chromium } = require('playwright-core'),
           const sections = await page
             .locator('#nav .rail-item')
             .evaluateAll((items) => items.map((b) => b.dataset.section));
-          const extra = actor.role === 'observer' ? [] : ['Копии'];
-          assert.deepEqual(sections, ['Обзор', 'Поддержка', ...extra, 'Обновления']);
-          await navigate('Обновления');
+          const sectionName = actor.role === 'observer' ? 'Обновления' : 'Обслуживание';
+          assert.deepEqual(sections, ['Обзор', 'Поддержка', sectionName]);
+          await navigate(sectionName);
+          assert.deepEqual(
+            await page.locator('.system-nav button').allTextContents(),
+            actor.role === 'observer' ? [] : ['Обновления', 'Копии']
+          );
           await page.locator('#update-center .update-product').first().waitFor();
           assert.equal(
             await page.locator('#update-check,#server-controls button,.update-router>button').count(),

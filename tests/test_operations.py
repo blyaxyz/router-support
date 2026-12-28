@@ -210,7 +210,18 @@ def test_banner_partial(monkeypatch):
     assert not ops.banner(22001)
 
 
-def test_server_samples_and_activity(site, monkeypatch):
+@pytest.fixture
+def manual_sample(monkeypatch):
+    # Disable the startup sample before TestClient starts. Both writers would
+    # otherwise replace the same minute, making the CPU assertion timing-dependent.
+    from backend.services import infrastructure
+
+    record = infrastructure.record_sample
+    monkeypatch.setattr(infrastructure, "record_sample", lambda database, previous: previous)
+    return record
+
+
+def test_server_samples_and_activity(manual_sample, site, monkeypatch):
     from backend.services import infrastructure
 
     client, state, _ = site
@@ -220,7 +231,7 @@ def test_server_samples_and_activity(site, monkeypatch):
         db.execute("INSERT INTO event_logs(created_at,level,category,message) VALUES(datetime('now'),'ERROR','test','failure')")
         db.execute("INSERT INTO availability(router_id,status,observed_at) VALUES(1,'offline',datetime('now'))")
         db.execute("INSERT INTO availability(router_id,status,observed_at) VALUES(1,'degraded',datetime('now'))")
-    infrastructure.record_sample(state.database, (100, 50))
+    manual_sample(state.database, (100, 50))
     data = client.get("/api/infrastructure?history=true", headers=ADMIN).json()
     assert data["disk_total"] >= data["disk_used"] > 0
     assert data["degraded"] == 1

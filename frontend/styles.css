@@ -1642,3 +1642,62 @@ body:has(.own-device-session) #on-duty { display:none; }
  #server-view .infra-periods button { padding:6px; }
  .infra-head label { font-size:.73rem; gap:3px; }
 }
+
+/* Система */
+#workspace:has(.system-nav) { padding:8px 0 24px; }
+.system-nav { display:flex; gap:5px; align-items:center; border-bottom:1px solid var(--line); margin-bottom:16px; }
+.system-nav button.secondary { display:flex; align-items:center; justify-content:center; gap:7px; color:var(--muted); font-size:.84rem; border:0; border-radius:0; border-bottom:2px solid transparent; background:none; padding:9px 13px; box-shadow:none; transform:none; }
+.system-nav button.secondary::after { display:none; }
+.system-nav button.secondary:is([aria-current],:hover) { color:var(--accent); opacity:1; border-color:currentColor; }
+.system-nav button[aria-current] { cursor:default; }
+.system-nav svg { width:17px; height:17px; stroke:currentColor; fill:none; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round; }
+#workspace .system-nav ~ h1 { font-size:1.55rem; margin:0; }
+.system-nav ~ .work-area { margin-top:12px; grid-template-columns:minmax(0,1fr); gap:12px; }
+.system-nav ~ .work-area > .work-block { padding:16px; border-radius:15px; }
+.system-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px; }
+.system-tools > * { min-width:0; max-width:100%; }
+.work-block .system-tools :is(button,select,input[type=search]) { margin:0; min-height:38px; padding:8px 11px; font-size:.84rem; }
+.work-block .system-tools > :first-child { flex:1 1 200px; width:auto; }
+.account-row { display:grid; grid-template-columns:1fr .85fr 1.1fr 1.25fr 100px; gap:12px; align-items:center; padding:9px 0; border-top:1px solid var(--line); font-size:.83rem; }
+.account-row > * { min-width:0; }
+.account-row > :last-child { justify-self:end; margin:0; }
+.account-row button.danger { background:transparent; color:#ff9898; border:1px solid #e86d6d55; min-height:32px; padding:6px 10px; }
+.account-expired { color:#ffab87; }
+.light :is(.account-expired,.account-row button.danger) { color:#a43527; }
+.account-form summary,.move-guide summary { color:var(--accent); font-size:.9rem; font-weight:600; }
+.account-form[open] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; align-items:end; }
+.account-form :is(summary,pre) { grid-column:1/-1; }
+.work-block .account-form label { margin:0; min-width:0; }
+.account-form select { width:100%; margin:6px 0; }
+.account-form button { justify-self:start; }
+.move-guide[open] summary { margin-bottom:12px; }
+.move-guide h4 { margin:12px 0 4px; }
+.move-guide p { font-size:.86rem; }
+#rail #rail-updates { gap:6px; padding-inline:6px; }
+@media(max-width:850px) {
+ .account-row { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 12px; }
+ .account-row > :last-child { grid-column:2; grid-row:1; }
+ .account-row > :nth-child(4) { grid-column:1/-1; }
+}
+@media(max-width:600px) {
+ .system-nav { gap:0; margin-bottom:12px; }
+ .system-nav button.secondary { flex:1 1 auto; font-size:.78rem; padding:8px 3px; gap:4px; }
+ .system-nav ~ .work-area > .work-block { padding:12px; }
+ .work-block .system-tools > :first-child { flex-basis:100%; }
+ .account-form[open] { grid-template-columns:minmax(0,1fr); }
+ .work-block .system-tools > * { flex:auto; }
+}
+@media(max-width:370px) { .system-nav svg { display:none; } }
+.light .system-nav button.secondary { background:none; color:var(--muted); box-shadow:none; }
+.light .system-nav button.secondary:is([aria-current],:hover) { color:#08765e; }
+.backup-list .system-tools { margin-top:12px; }
+.backup-list .system-tools select { flex:1 1 200px; }
+@media(max-width:700px) {
+ .backup-list :is(table,tbody) { display:block; }
+ .backup-list thead { position:absolute; clip-path:inset(100%); }
+ .backup-list tr { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px; padding:10px; border-bottom:1px solid var(--line); }
+ .backup-list .scroll-table tr td { padding:0; border:0; max-width:100%; min-width:0; }
+ .backup-list td:first-child::before { content:'№ '; }
+ .backup-list td:nth-child(4) { width:100%; color:var(--muted); }
+ .backup-list td:empty { display:none; }
+}

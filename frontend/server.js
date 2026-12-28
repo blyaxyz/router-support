@@ -1,6 +1,6 @@
 // The server dashboard has its own refresh interval, independent of the router list.
 function serverPage() {
-  const root = page('Состояние сервера', 'Сервер');
+  const root = systemPage('Состояние сервера', 'server');
   root.id = 'server-view';
   const header = node('div', '', 'infra-head');
   const stamp = node('small', 'Получаем показатели…');

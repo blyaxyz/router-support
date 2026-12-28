@@ -643,11 +643,49 @@ async function devicePage(uuid, tab = 'overview', initialMetric = 'cpu') {
   await refreshPage();
 }
 
-async function backupPage(uuid = state.routers[0]?.uuid) {
-  const root = page('Резервные копии', 'Копии');
+const maintenanceTitle = () => (operator() ? 'Обслуживание' : 'Обновления');
+
+function systemPage(title, current) {
+  const server = current === 'server' || current === 'access';
+  const group = server ? 'Сервер' : maintenanceTitle();
+  const root = page(title, group);
+  const items = server
+    ? [
+        ['server', 'Состояние', serverPage],
+        ['access', 'Доступ', accessPage],
+        ['journal', 'Журнал', () => openJournal()],
+      ]
+    : [['updates', 'Обновления', updatePage]];
+  if (!server && operator()) items.push(['backups', 'Копии', () => backupPage()]);
+  if (!server && admin()) items.push(['move', 'Переезд', migrationPage]);
+  if (items.length > 1) {
+    const bar = node('nav', '', 'system-nav');
+    bar.setAttribute('aria-label', group);
+    for (const [id, label, open] of items) {
+      const button = action('', open, 'secondary');
+      button.append(railIcon(id), node('span', label));
+      if (current === id) {
+        button.setAttribute('aria-current', 'page');
+        button.disabled = true;
+      }
+      if (id === 'journal') button.setAttribute('aria-haspopup', 'dialog');
+      bar.append(button);
+    }
+    workspace.prepend(bar);
+    if (!server && current !== 'updates') {
+      byId('quick-nav').querySelector('[aria-current]')?.removeAttribute('aria-current');
+      byId('rail-open').classList.add('selected');
+    }
+  }
+  return root;
+}
+
+async function backupPage(uuid, fromDevice = Boolean(uuid)) {
+  uuid ??= state.routers[0]?.uuid;
+  const root = fromDevice ? page('Резервные копии', 'Обзор') : systemPage('Резервные копии', 'backups');
   const panel = block(root, 'Конфигурации OpenWrt');
   const item = state.routers.find((x) => x.uuid === uuid);
-  if (item) deviceNavigation(root, item, 'backups');
+  if (item && fromDevice) deviceNavigation(root, item, 'backups');
   if (!uuid) {
     panel.append('Добавьте устройство');
     return;
@@ -656,17 +694,17 @@ async function backupPage(uuid = state.routers[0]?.uuid) {
     state.routers.map((r) => [r.uuid, r.name]),
     uuid
   );
-  select.onchange = () => backupPage(select.value);
-  panel.append(select);
+  select.setAttribute('aria-label', 'Роутер для резервных копий');
+  select.onchange = () => backupPage(select.value, fromDevice);
+  const tools = node('div', '', 'system-tools');
+  panel.append(tools);
+  tools.append(select);
+  if (!fromDevice) tools.append(action('Открыть устройство', () => devicePage(uuid)));
   const isActive = () =>
     state.sessions.has(uuid) &&
     state.routers.some((router) => router.uuid === uuid && router.status === 'online');
-  panel.append(
-    node(
-      'p',
-      'Хранятся 10 последних копий network, wireless, dhcp, firewall и system. Для создания и восстановления нужна активная поддержка.'
-    )
-  );
+  const hint = node('small');
+  panel.append(hint);
   const create = action(
     'Создать копию',
     async () => {
@@ -675,17 +713,24 @@ async function backupPage(uuid = state.routers[0]?.uuid) {
     },
     ''
   );
-  const listing = node('div');
-  panel.append(create, listing);
+  const listing = node('div', '', 'backup-list');
+  tools.append(create);
+  panel.append(listing);
   let active = isActive();
-  create.disabled = !active;
+  function showState() {
+    create.disabled = !active;
+    hint.textContent =
+      'До 10 копий · network, wireless, dhcp, firewall, system. ' +
+      (active ? 'Сессия активна.' : 'Для изменений откройте сессию на онлайн-роутере.');
+  }
+  showState();
   let request = 0;
   let lastCopies;
   refreshPage = () => {
     if (!state.routers.some((router) => router.uuid === uuid)) return backupPage();
     if (active === isActive()) return;
     active = isActive();
-    create.disabled = !active;
+    showState();
     for (const button of listing.querySelectorAll('.danger')) button.disabled = !active;
     return loadCopies();
   };
@@ -732,14 +777,17 @@ async function backupPage(uuid = state.routers[0]?.uuid) {
     const a = choice(opts, copies[1].id),
       b = choice(opts),
       diff = node('pre');
-    next.append(
+    a.setAttribute('aria-label', 'Исходная копия');
+    b.setAttribute('aria-label', 'Копия для сравнения');
+    const compare = node('div', '', 'system-tools');
+    next.prepend(compare, diff);
+    compare.append(
       a,
       b,
       action('Сравнить', async () => {
         const result = await api(`/api/routers/${uuid}/compare?first=${a.value}&second=${b.value}`);
         diff.textContent = result.diff || 'В видимых полях различий нет';
-      }),
-      diff
+      })
     );
     replaceListing(listing, next);
   }
@@ -1328,39 +1376,126 @@ function clientEditor(client, saved, router = null, focusRouters = false) {
 }
 
 async function accessPage() {
-  const root = page('Управление доступом', 'Доступ');
-  const accounts = block(root, 'Учётные записи');
-  const rows = await api('/api/accounts');
-  grid(
-    accounts,
-    ['Имя', 'Роль', 'Роутер', 'Срок', ''],
-    rows.map((a) => [
-      a.name,
-      a.role,
-      a.scope || 'Все',
-      a.expires ? readableTime(a.expires) : 'Постоянно',
-      action(
-        'Отозвать',
-        async () => {
-          if (!confirm('Отозвать доступ ' + a.name + '?')) return;
-          await api(`/api/accounts/${a.name}`, 'DELETE');
-          await accessPage();
-        },
-        'danger'
-      ),
-    ])
-  );
-  const panel = block(root, 'Новая запись с 2FA');
-  const name = field(panel, 'Имя · латиница, цифры и . _ -');
-  const role = choice([
-    ['observer', 'Наблюдатель'],
-    ['engineer', 'Инженер'],
-    ['admin', 'Администратор'],
+  const root = systemPage('Управление доступом', 'access');
+  const accounts = block(root);
+  accounts.id = 'system-accounts';
+  const roles = { observer: 'Наблюдатель', engineer: 'Инженер', admin: 'Администратор' };
+  const names = new Map(state.routers.map((r) => [r.uuid, r.name]));
+  const tools = node('div', '', 'system-tools');
+  const search = node('input');
+  search.type = 'search';
+  search.placeholder = 'Имя или роутер';
+  search.setAttribute('aria-label', 'Поиск по учётным записям');
+  const filter = choice([['', 'Все роли'], ...Object.entries(roles)]);
+  filter.setAttribute('aria-label', 'Фильтр по роли');
+  const validityFilter = choice([
+    ['', 'Все сроки'],
+    ['active', 'Действующие'],
+    ['expired', 'Истёкшие'],
+    ['permanent', 'Бессрочные'],
   ]);
+  validityFilter.setAttribute('aria-label', 'Срок доступа');
+  const summary = node('p');
+  const listing = node('div', '', 'account-list');
+  const pages = node('div', '', 'session-nav');
+  const panel = node('details', '', 'account-form');
+  panel.append(node('summary', 'Новая запись с 2FA'));
+  tools.append(search, filter, validityFilter, action('Обновить', load));
+  accounts.append(tools, summary, panel, listing, pages);
+  let rows = [],
+    current = 1,
+    revision = 0;
+  async function load() {
+    const id = ++revision;
+    const records = await api('/api/accounts');
+    if (!root.isConnected || id !== revision) return;
+    rows = records;
+    renderAccounts();
+  }
+  function renderAccounts() {
+    const query = search.value.trim().toLowerCase();
+    const now = sec();
+    const expired = (a) => Boolean(a.expires && a.expires <= now);
+    const found = rows.filter(
+      (a) =>
+        (validityFilter.value !== 'expired' || expired(a)) &&
+        (validityFilter.value !== 'active' || !expired(a)) &&
+        (validityFilter.value !== 'permanent' || !a.expires) &&
+        (!filter.value || a.role === filter.value) &&
+        [a.name, a.scope, names.get(a.scope)].some((v) => v?.toLowerCase().includes(query))
+    );
+    const total = Math.max(1, Math.ceil(found.length / 10));
+    current = Math.min(current, total);
+    summary.textContent =
+      'Найдено ' +
+      found.length +
+      ' из ' +
+      rows.length +
+      ' · Срок истёк у ' +
+      found.filter(expired).length;
+    listing.replaceChildren();
+    if (!found.length) listing.append(node('p', 'Нет подходящих записей'));
+    for (const a of found.slice((current - 1) * 10, current * 10)) {
+      const row = node('div', '', 'account-row');
+      const scopeName = node('span', names.get(a.scope) || a.scope || 'Все устройства');
+      if (a.scope) scopeName.title = a.scope;
+      const validity = node(
+        'span',
+        a.expires ? (expired(a) ? 'Истёк · ' : 'До ') + readableTime(a.expires) : 'Бессрочно'
+      );
+      if (expired(a)) validity.className = 'account-expired';
+      row.append(
+        node('strong', a.name),
+        node('span', roles[a.role] || a.role),
+        scopeName,
+        validity,
+        a.name === profile.name
+          ? node('small', 'Это вы')
+          : action(
+              'Отозвать',
+              async () => {
+                if (!confirm('Отозвать доступ ' + a.name + '? Активные сессии оператора завершатся.'))
+                  return;
+                await api(`/api/accounts/${encodeURIComponent(a.name)}`, 'DELETE');
+                await load();
+              },
+              'danger'
+            )
+      );
+      listing.append(row);
+    }
+    pageLinks(pages, current, total, (n) => {
+      current = n;
+      renderAccounts();
+    });
+  }
+  search.oninput =
+    filter.onchange =
+    validityFilter.onchange =
+      () => {
+        current = 1;
+        renderAccounts();
+      };
+  const name = field(panel, 'Имя · латиница, цифры и . _ -');
+  const role = choice(Object.entries(roles));
   const scope = choice([['', 'Все устройства'], ...state.routers.map((r) => [r.uuid, r.name])]);
-  panel.append(role, scope);
+  for (const [title, control] of [
+    ['Роль', role],
+    ['Устройства', scope],
+  ]) {
+    const label = node('label', title);
+    label.append(control);
+    panel.append(label);
+  }
+  role.onchange = () => {
+    scope.disabled = role.value === 'admin';
+    if (scope.disabled) scope.value = '';
+  };
   const hours = field(panel, 'Срок в часах · 0 для постоянного доступа', '24', 'number');
+  hours.min = 0;
+  hours.max = 8760;
   const result = node('pre');
+  let clearResult;
   panel.append(
     action(
       'Создать запись',
@@ -1376,23 +1511,18 @@ async function accessPage() {
           info.token +
           '\nКлюч для приложения TOTP\n' +
           info.otp;
-        setTimeout(() => {
+        clearTimeout(clearResult);
+        clearResult = setTimeout(() => {
           result.textContent = '';
         }, 90000);
+        name.value = '';
+        await load();
       },
       ''
     ),
     result
   );
-  const cert = block(root, 'TLS панели');
-  cert.append(
-    action('Проверить срок действия', async () => {
-      const v = await api('/api/certificate');
-      cert.append(
-        node('p', v.domain + ' · до ' + readableTime(v.expires) + ' · дней осталось ' + v.days)
-      );
-    })
-  );
+  await load();
 }
 function sessionRow(s, expanded) {
   const active = s.status === 'active';
@@ -1646,7 +1776,7 @@ function setupRail() {
       if (['overview', 'support', 'updates'].includes(id)) {
         const shortcut = action('', go, 'rail-item');
         shortcut.dataset.section = title;
-        shortcut.append(railIcon(id), node('span', title));
+        shortcut.append(railIcon(id), node('span', id === 'updates' ? 'Обновления' : title));
         quick.insertBefore(shortcut, open);
       }
     }
@@ -1657,15 +1787,8 @@ function setupRail() {
     ['support', 'Поддержка', () => supportPage()],
   ]);
   const system = [];
-  if (operator()) system.push(['backups', 'Копии', () => backupPage()]);
-  system.push(['updates', 'Обновления', updatePage]);
-  if (admin())
-    system.push(
-      ['server', 'Сервер', serverPage],
-      ['journal', 'Журнал', () => byId('open-logs').click()],
-      ['move', 'Переезд', migrationPage],
-      ['access', 'Доступ', accessPage]
-    );
+  if (admin()) system.push(['server', 'Сервер', serverPage]);
+  system.push(['updates', maintenanceTitle(), updatePage]);
   section('Система', system);
   function appearance(light) {
     document.body.classList.toggle('light', light);
@@ -1700,7 +1823,7 @@ async function startWorkspace() {
 }
 
 async function migrationPage() {
-  const root = page('Переезд на другой VPS', 'Переезд');
+  const root = systemPage('Переезд на другой VPS', 'move');
   const progress = block(root, 'Состояние переноса');
   const summary = node('div', '', 'stats');
   const status = node('p', 'Проверяем состояние…');
@@ -1715,13 +1838,16 @@ async function migrationPage() {
     ['missing', 'Ответ без SSH'],
     ['ready', 'Подключены'],
     ['legacy', 'Старые агенты'],
+    ['source', 'Готовы к переезду'],
+    ['offline', 'Перенесены · офлайн'],
   ]);
   filter.setAttribute('aria-label', 'Состояние переезда');
   const list = node('div');
   const nav = node('div', '', 'session-nav');
   filters.append(search, filter, action('Обновить', loadRouters));
-  progress.append(summary, status, filters, list, nav);
-  const steps = block(root, 'Как перенести сервер');
+  const steps = node('details', '', 'move-guide');
+  steps.append(node('summary', 'Как перенести сервер · 3 шага и команды'));
+  progress.append(summary, status, steps, filters, list, nav);
   steps.append(
     node(
       'p',
